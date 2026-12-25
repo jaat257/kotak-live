@@ -56,94 +56,77 @@ SYMBOLS = [
 
 prev_total_oi = None
 
-def parse_chain(chain):
-    rows = []
-    if isinstance(chain, dict):
-        rows = chain.get("data") or chain.get("optionChain") or chain.get("result") or []
-        if isinstance(rows, dict):
-            rows = rows.get("data") or []
-    elif isinstance(chain, list):
-        rows = chain
-    return rows
+def get_oi_from_item(item):
+    # Kotak format: quote -> oi -> cur
+    # Fallback: oi / openInterest सीधा
+    try:
+        q = item.get("quote") or {}
+        if isinstance(q, dict):
+            oi_obj = q.get("oi")
+            if isinstance(oi_obj, dict):
+                return int(float(oi_obj.get("cur") or 0))
+            if oi_obj:
+                return int(float(oi_obj))
+        v = item.get("openInterest") or item.get("oi") or item.get("open_interest") or 0
+        if isinstance(v, dict):
+            v = v.get("cur") or 0
+        return int(float(v))
+    except:
+        return 0
+
+def get_strike(item):
+    v = item.get("strkPrc") or item.get("strikePrice") or item.get("strike") or 0
+    try:
+        return float(v)
+    except:
+        return 0
 
 def fetch_oi():
     global prev_total_oi
     try:
-        expiry = None
-        try:
-            exps = client.expiries("nse_fo")
-            if isinstance(exps, dict):
-                exps = exps.get("data") or exps.get("result") or []
-            if exps and isinstance(exps, list):
-                first = exps[0]
-                expiry = first.get("expiryDate") if isinstance(first, dict) else str(first)
-            print("EXPIRY FOUND:", expiry, flush=True)
-        except Exception as e:
-            print("EXPIRY FAILED:", e, flush=True)
-
+        # Expiry की जरूरत नहीं - बिना expiry के nearest chain आ जाती है
         chain = None
         try:
-            if expiry:
-                chain = client.option_chain("nse_fo", "NIFTY", expiry)
-            else:
-                chain = client.option_chain("nse_fo", "NIFTY")
+            chain = client.option_chain("nse_fo", "NIFTY")
         except Exception as e:
             print("OPTION_CHAIN FAILED:", e, flush=True)
-            try:
-                chain = client.option_chain("nse_fo", "NIFTY", expiry, "all")
-            except Exception as e2:
-                print("OPTION_CHAIN ALT FAILED:", e2, flush=True)
-                return
-
-        rows = parse_chain(chain)
-        if not rows:
-            print("CHAIN EMPTY:", str(chain)[:500], flush=True)
             return
 
-        ce_oi = pe_oi = 0
-        max_pain = 0
-        max_pain_val = -1
+        if not isinstance(chain, dict):
+            print("CHAIN NOT DICT:", str(chain)[:300], flush=True)
+            return
 
-        for r in rows:
-            if not isinstance(r, dict):
-                continue
-            strike = r.get("strikePrice") or r.get("strike") or r.get("strike_price") or 0
-            try:
-                strike = float(strike)
-            except:
-                strike = 0
-            ce = r.get("call") or r.get("CE") or r.get("ce") or {}
-            pe = r.get("put") or r.get("PE") or r.get("pe") or {}
-            if not ce and not pe:
-                otype = str(r.get("optionType") or r.get("type") or "").upper()
-                oi = r.get("openInterest") or r.get("oi") or r.get("open_interest") or 0
-                try:
-                    oi = int(float(oi))
-                except:
-                    oi = 0
-                if "CE" in otype or "CALL" in otype:
-                    ce_oi += oi
-                elif "PE" in otype or "PUT" in otype:
-                    pe_oi += oi
-                continue
+        # Kotak का असली format: chain = {'call': [...], 'put': [...]}
+        calls = chain.get("call") or chain.get("CE") or []
+        puts = chain.get("put") or chain.get("PE") or []
+        print(f"CHAIN GOT: calls={len(calls)} puts={len(puts)}", flush=True)
 
-            def get_oi(d):
-                if not isinstance(d, dict):
-                    return 0
-                v = d.get("openInterest") or d.get("oi") or d.get("open_interest") or 0
-                try:
-                    return int(float(v))
-                except:
-                    return 0
+        # अगर पुराना format हुआ तो data में होगा
+        if not calls and not puts:
+            rows = chain.get("data") or chain.get("optionChain") or []
+            for r in rows:
+                if not isinstance(r, dict):
+                    continue
+                ce = r.get("call") or {}
+                pe = r.get("put") or {}
+                calls.append(ce) if ce else None
+                puts.append(pe) if pe else None
+            print(f"OLD FORMAT rows={len(rows)}", flush=True)
 
-            c_oi = get_oi(ce)
-            p_oi = get_oi(pe)
-            ce_oi += c_oi
-            pe_oi += p_oi
-            total = c_oi + p_oi
-            if total > max_pain_val:
-                max_pain_val = total
-                max_pain = strike
+        ce_oi = sum(get_oi_from_item(x) for x in calls if isinstance(x, dict))
+        pe_oi = sum(get_oi_from_item(x) for x in puts if isinstance(x, dict))
+
+        # Max Pain - हर strike पर CE+PE जोड़ के
+        pain_map = {}
+        for x in calls:
+            if isinstance(x, dict):
+                s = get_strike(x)
+                pain_map[s] = pain_map.get(s, 0) + get_oi_from_item(x)
+        for x in puts:
+            if isinstance(x, dict):
+                s = get_strike(x)
+                pain_map[s] = pain_map.get(s, 0) + get_oi_from_item(x)
+        max_pain = max(pain_map, key=pain_map.get) if pain_map else 0
 
         total_oi = ce_oi + pe_oi
         pcr = round(pe_oi / ce_oi, 3) if ce_oi else 0
@@ -175,9 +158,7 @@ def fetch_loop():
                 for key, segment, name in SYMBOLS:
                     try:
                         q = client.quotes(
-                            instrument_tokens=[
-                                {"instrument_token": name, "exchange_segment": segment}
-                            ],
+                            instrument_tokens=[{"instrument_token": name, "exchange_segment": segment}],
                             quote_type="all",
                         )
                         if isinstance(q, list):
