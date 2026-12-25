@@ -1,4 +1,4 @@
-import os, re, time, threading, pyotp
+import os, re, time, threading, pyotp, requests
 from flask import Flask, jsonify
 from neo_api_client import NeoAPI
 
@@ -26,6 +26,7 @@ quotes_data = {
     "BANKNIFTY_CE_OI": 0, "BANKNIFTY_PE_OI": 0, "BANKNIFTY_PCR": 0, "BANKNIFTY_OI_CHANGE_PCT": 0, "BANKNIFTY_MAX_PAIN": 0,
     "SENSEX_CE_OI": 0, "SENSEX_PE_OI": 0, "SENSEX_PCR": 0, "SENSEX_OI_CHANGE_PCT": 0, "SENSEX_MAX_PAIN": 0,
     "OI": 0, "PCR": 0, "OI_CHANGE_PCT": 0,
+    "FII_NET": 0, "DII_NET": 0, "FII_BUY": 0, "FII_SELL": 0, "DII_BUY": 0, "DII_SELL": 0, "FII_DATE": "",
 }
 
 def login():
@@ -64,34 +65,25 @@ def get_oi_from_item(item):
         return 0
 
 def get_strike(item):
-    # 1. सीधा strike key
     for k in ["strkPrc","strikePrice","strike","stkPrc","strike_price","strk"]:
         v = item.get(k)
         if v:
             try:
                 f = float(v)
-                if f > 0:
-                    return f
-            except:
-                pass
-    # 2. inst से निकालो - जैसे NIFTY26DEC23300CE -> 23300
+                if f > 0: return f
+            except: pass
     inst = str(item.get("inst") or item.get("symbol") or "")
     m = re.findall(r"(\d{4,6})(CE|PE)$", inst)
     if m:
-        try:
-            return float(m[0][0])
-        except:
-            pass
+        try: return float(m[0][0])
+        except: pass
     return 0
 
 def fetch_oi_one(symbol):
-    # SENSEX के लिए bse_fo, बाकी के लिए nse_fo
     seg = "bse_fo" if symbol == "SENSEX" else "nse_fo"
     try:
         chain = client.option_chain(seg, symbol)
-        if not isinstance(chain, dict):
-            print(f"{symbol} CHAIN NOT DICT", flush=True)
-            return
+        if not isinstance(chain, dict): return
         calls = chain.get("call") or chain.get("CE") or []
         puts = chain.get("put") or chain.get("PE") or []
         if not calls and not puts:
@@ -134,6 +126,47 @@ def fetch_oi_all():
     for sym in ["NIFTY","BANKNIFTY","SENSEX"]:
         fetch_oi_one(sym)
 
+def fetch_fii_dii():
+    try:
+        headers = {"User-Agent": "Mozilla/5.0", "Accept": "application/json", "Accept-Language": "en-US,en;q=0.9", "Referer": "https://www.nseindia.com/"}
+        s = requests.Session()
+        try:
+            s.get("https://www.nseindia.com", headers=headers, timeout=10)
+        except: pass
+        r = s.get("https://www.nseindia.com/api/fiidiiTradeReco", headers=headers, timeout=15)
+        print("FII API STATUS:", r.status_code, flush=True)
+        if r.status_code != 200:
+            print("FII API FAILED:", r.text[:300], flush=True)
+            return
+        data = r.json()
+        for row in data:
+            cat = str(row.get("category") or "").upper()
+            try:
+                net = float(row.get("netValue") or 0)
+                buy = float(row.get("buyValue") or 0)
+                sell = float(row.get("sellValue") or 0)
+                date = row.get("date") or ""
+            except:
+                continue
+            if "FII" in cat or "FPI" in cat:
+                quotes_data["FII_NET"] = net
+                quotes_data["FII_BUY"] = buy
+                quotes_data["FII_SELL"] = sell
+                quotes_data["FII_DATE"] = date
+            elif "DII" in cat:
+                quotes_data["DII_NET"] = net
+                quotes_data["DII_BUY"] = buy
+                quotes_data["DII_SELL"] = sell
+        print(f"FII OK: FII_NET={quotes_data['FII_NET']} DII_NET={quotes_data['DII_NET']} DATE={quotes_data['FII_DATE']}", flush=True)
+    except Exception as e:
+        print("FII FETCH ERROR:", e, flush=True)
+
+def fii_loop():
+    fetch_fii_dii()
+    while True:
+        time.sleep(3600)
+        fetch_fii_dii()
+
 def fetch_loop():
     oi_counter = 0
     while True:
@@ -175,5 +208,6 @@ def status():
 
 if __name__ == "__main__":
     threading.Thread(target=fetch_loop, daemon=True).start()
+    threading.Thread(target=fii_loop, daemon=True).start()
     port = int(os.environ.get("PORT", 10000))
     app.run(host="0.0.0.0", port=port)
