@@ -27,7 +27,6 @@ client = NeoAPI(consumer_key=NEO_CONSUMER_KEY, environment="prod")
 logged_in = False
 quotes_data = {
     "NIFTY": 0, "BANKNIFTY": 0, "SENSEX": 0, "time": "",
-    # --- OI ---
     "NIFTY_CE_OI": 0, "NIFTY_PE_OI": 0, "NIFTY_PCR": 0,
     "NIFTY_OI_CHANGE_PCT": 0, "NIFTY_MAX_PAIN": 0,
     "OI": 0, "PCR": 0, "OI_CHANGE_PCT": 0,
@@ -55,11 +54,9 @@ SYMBOLS = [
     ("SENSEX", "bse_cm", "SENSEX"),
 ]
 
-# OI के लिए - पिछला Total याद रखेंगे ताकि Change % निकाल सकें
 prev_total_oi = None
 
 def parse_chain(chain):
-    # Kotak option_chain अलग-अलग format में आता है, इसलिए सब handle किया है
     rows = []
     if isinstance(chain, dict):
         rows = chain.get("data") or chain.get("optionChain") or chain.get("result") or []
@@ -72,31 +69,28 @@ def parse_chain(chain):
 def fetch_oi():
     global prev_total_oi
     try:
-        # 1. Expiry निकालो - सबसे नजदीक वाली
         expiry = None
         try:
-            exps = client.expiries(exchange_segment="nse_fo", underlying="NIFTY")
+            exps = client.expiries("nse_fo")
             if isinstance(exps, dict):
                 exps = exps.get("data") or exps.get("result") or []
             if exps and isinstance(exps, list):
-                # पहली expiry = nearest
                 first = exps[0]
                 expiry = first.get("expiryDate") if isinstance(first, dict) else str(first)
+            print("EXPIRY FOUND:", expiry, flush=True)
         except Exception as e:
             print("EXPIRY FAILED:", e, flush=True)
 
-        # 2. Option Chain माँगो
         chain = None
         try:
-            # नया SDK: option_chain
             if expiry:
-                chain = client.option_chain(exchange_segment="nse_fo", underlying="NIFTY", expiry_date=expiry)
+                chain = client.option_chain("nse_fo", "NIFTY", expiry)
             else:
-                chain = client.option_chain(exchange_segment="nse_fo", underlying="NIFTY")
+                chain = client.option_chain("nse_fo", "NIFTY")
         except Exception as e:
-            print("OPTION_CHAIN FAILED, try alt:", e, flush=True)
+            print("OPTION_CHAIN FAILED:", e, flush=True)
             try:
-                chain = client.option_chain(underlying="NIFTY", expiry_date=expiry) if expiry else client.option_chain(underlying="NIFTY")
+                chain = client.option_chain("nse_fo", "NIFTY", expiry, "all")
             except Exception as e2:
                 print("OPTION_CHAIN ALT FAILED:", e2, flush=True)
                 return
@@ -113,16 +107,13 @@ def fetch_oi():
         for r in rows:
             if not isinstance(r, dict):
                 continue
-            # strike
             strike = r.get("strikePrice") or r.get("strike") or r.get("strike_price") or 0
             try:
                 strike = float(strike)
             except:
                 strike = 0
-            # CE / PE अलग-अलग key में हो सकते हैं
             ce = r.get("call") or r.get("CE") or r.get("ce") or {}
             pe = r.get("put") or r.get("PE") or r.get("pe") or {}
-            # अगर row खुद ही CE या PE है
             if not ce and not pe:
                 otype = str(r.get("optionType") or r.get("type") or "").upper()
                 oi = r.get("openInterest") or r.get("oi") or r.get("open_interest") or 0
@@ -149,8 +140,6 @@ def fetch_oi():
             p_oi = get_oi(pe)
             ce_oi += c_oi
             pe_oi += p_oi
-
-            # Max Pain = CE+PE सबसे ज्यादा जहाँ है
             total = c_oi + p_oi
             if total > max_pain_val:
                 max_pain_val = total
@@ -158,7 +147,6 @@ def fetch_oi():
 
         total_oi = ce_oi + pe_oi
         pcr = round(pe_oi / ce_oi, 3) if ce_oi else 0
-
         chg = 0
         if prev_total_oi and prev_total_oi > 0:
             chg = round((total_oi - prev_total_oi) / prev_total_oi * 100, 2)
@@ -169,12 +157,10 @@ def fetch_oi():
         quotes_data["NIFTY_PCR"] = pcr
         quotes_data["NIFTY_OI_CHANGE_PCT"] = chg
         quotes_data["NIFTY_MAX_PAIN"] = max_pain
-        # Guru 10 के लिए short नाम भी
         quotes_data["OI"] = total_oi
         quotes_data["PCR"] = pcr
         quotes_data["OI_CHANGE_PCT"] = chg
         print(f"OI OK: CE={ce_oi} PE={pe_oi} PCR={pcr} CHG={chg}% MAXPAIN={max_pain}", flush=True)
-
     except Exception as e:
         print("FETCH OI ERROR:", e, flush=True)
 
@@ -214,7 +200,6 @@ def fetch_loop():
                                 quotes_data[key] = ltp
                     except Exception as e:
                         print(f"QUOTE FAILED {key}:", e, flush=True)
-                # OI हर 15 sec में एक बार - Rate Limit से बचने के लिए
                 oi_counter += 1
                 if oi_counter % 3 == 0:
                     fetch_oi()
