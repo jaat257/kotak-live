@@ -3,3 +3,4 @@ Flask
 kotakneoapi
 pyotp
 gunicorn
+requests
