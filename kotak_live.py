@@ -27,8 +27,9 @@ client = NeoAPI(consumer_key=NEO_CONSUMER_KEY, environment="prod")
 logged_in = False
 quotes_data = {
     "NIFTY": 0, "BANKNIFTY": 0, "SENSEX": 0, "time": "",
-    "NIFTY_CE_OI": 0, "NIFTY_PE_OI": 0, "NIFTY_PCR": 0,
-    "NIFTY_OI_CHANGE_PCT": 0, "NIFTY_MAX_PAIN": 0,
+    "NIFTY_CE_OI": 0, "NIFTY_PE_OI": 0, "NIFTY_PCR": 0, "NIFTY_OI_CHANGE_PCT": 0, "NIFTY_MAX_PAIN": 0,
+    "BANKNIFTY_CE_OI": 0, "BANKNIFTY_PE_OI": 0, "BANKNIFTY_PCR": 0, "BANKNIFTY_OI_CHANGE_PCT": 0, "BANKNIFTY_MAX_PAIN": 0,
+    "SENSEX_CE_OI": 0, "SENSEX_PE_OI": 0, "SENSEX_PCR": 0, "SENSEX_OI_CHANGE_PCT": 0, "SENSEX_MAX_PAIN": 0,
     "OI": 0, "PCR": 0, "OI_CHANGE_PCT": 0,
 }
 
@@ -54,11 +55,9 @@ SYMBOLS = [
     ("SENSEX", "bse_cm", "SENSEX"),
 ]
 
-prev_total_oi = None
+prev_oi_map = {}
 
 def get_oi_from_item(item):
-    # Kotak format: quote -> oi -> cur
-    # Fallback: oi / openInterest सीधा
     try:
         q = item.get("quote") or {}
         if isinstance(q, dict):
@@ -81,42 +80,22 @@ def get_strike(item):
     except:
         return 0
 
-def fetch_oi():
-    global prev_total_oi
+def fetch_oi_one(symbol):
     try:
-        # Expiry की जरूरत नहीं - बिना expiry के nearest chain आ जाती है
-        chain = None
-        try:
-            chain = client.option_chain("nse_fo", "NIFTY")
-        except Exception as e:
-            print("OPTION_CHAIN FAILED:", e, flush=True)
-            return
-
+        chain = client.option_chain("nse_fo", symbol)
         if not isinstance(chain, dict):
-            print("CHAIN NOT DICT:", str(chain)[:300], flush=True)
+            print(f"{symbol} CHAIN NOT DICT", flush=True)
             return
-
-        # Kotak का असली format: chain = {'call': [...], 'put': [...]}
         calls = chain.get("call") or chain.get("CE") or []
         puts = chain.get("put") or chain.get("PE") or []
-        print(f"CHAIN GOT: calls={len(calls)} puts={len(puts)}", flush=True)
-
-        # अगर पुराना format हुआ तो data में होगा
         if not calls and not puts:
-            rows = chain.get("data") or chain.get("optionChain") or []
+            rows = chain.get("data") or []
             for r in rows:
-                if not isinstance(r, dict):
-                    continue
-                ce = r.get("call") or {}
-                pe = r.get("put") or {}
-                calls.append(ce) if ce else None
-                puts.append(pe) if pe else None
-            print(f"OLD FORMAT rows={len(rows)}", flush=True)
-
+                if isinstance(r, dict):
+                    if r.get("call"): calls.append(r.get("call"))
+                    if r.get("put"): puts.append(r.get("put"))
         ce_oi = sum(get_oi_from_item(x) for x in calls if isinstance(x, dict))
         pe_oi = sum(get_oi_from_item(x) for x in puts if isinstance(x, dict))
-
-        # Max Pain - हर strike पर CE+PE जोड़ के
         pain_map = {}
         for x in calls:
             if isinstance(x, dict):
@@ -127,25 +106,27 @@ def fetch_oi():
                 s = get_strike(x)
                 pain_map[s] = pain_map.get(s, 0) + get_oi_from_item(x)
         max_pain = max(pain_map, key=pain_map.get) if pain_map else 0
-
-        total_oi = ce_oi + pe_oi
+        total = ce_oi + pe_oi
         pcr = round(pe_oi / ce_oi, 3) if ce_oi else 0
-        chg = 0
-        if prev_total_oi and prev_total_oi > 0:
-            chg = round((total_oi - prev_total_oi) / prev_total_oi * 100, 2)
-        prev_total_oi = total_oi
-
-        quotes_data["NIFTY_CE_OI"] = ce_oi
-        quotes_data["NIFTY_PE_OI"] = pe_oi
-        quotes_data["NIFTY_PCR"] = pcr
-        quotes_data["NIFTY_OI_CHANGE_PCT"] = chg
-        quotes_data["NIFTY_MAX_PAIN"] = max_pain
-        quotes_data["OI"] = total_oi
-        quotes_data["PCR"] = pcr
-        quotes_data["OI_CHANGE_PCT"] = chg
-        print(f"OI OK: CE={ce_oi} PE={pe_oi} PCR={pcr} CHG={chg}% MAXPAIN={max_pain}", flush=True)
+        prev = prev_oi_map.get(symbol)
+        chg = round((total - prev) / prev * 100, 2) if prev and prev > 0 else 0
+        prev_oi_map[symbol] = total
+        quotes_data[f"{symbol}_CE_OI"] = ce_oi
+        quotes_data[f"{symbol}_PE_OI"] = pe_oi
+        quotes_data[f"{symbol}_PCR"] = pcr
+        quotes_data[f"{symbol}_OI_CHANGE_PCT"] = chg
+        quotes_data[f"{symbol}_MAX_PAIN"] = max_pain
+        if symbol == "NIFTY":
+            quotes_data["OI"] = total
+            quotes_data["PCR"] = pcr
+            quotes_data["OI_CHANGE_PCT"] = chg
+        print(f"OI OK {symbol}: CE={ce_oi} PE={pe_oi} PCR={pcr} MAXPAIN={max_pain}", flush=True)
     except Exception as e:
-        print("FETCH OI ERROR:", e, flush=True)
+        print(f"FETCH OI ERROR {symbol}:", e, flush=True)
+
+def fetch_oi_all():
+    for sym in ["NIFTY", "BANKNIFTY", "SENSEX"]:
+        fetch_oi_one(sym)
 
 def fetch_loop():
     global quotes_data
@@ -157,10 +138,7 @@ def fetch_loop():
             if logged_in:
                 for key, segment, name in SYMBOLS:
                     try:
-                        q = client.quotes(
-                            instrument_tokens=[{"instrument_token": name, "exchange_segment": segment}],
-                            quote_type="all",
-                        )
+                        q = client.quotes(instrument_tokens=[{"instrument_token": name, "exchange_segment": segment}], quote_type="all")
                         if isinstance(q, list):
                             data = q
                         elif isinstance(q, dict):
@@ -183,7 +161,7 @@ def fetch_loop():
                         print(f"QUOTE FAILED {key}:", e, flush=True)
                 oi_counter += 1
                 if oi_counter % 3 == 0:
-                    fetch_oi()
+                    fetch_oi_all()
                 quotes_data["time"] = time.strftime("%H:%M:%S")
         except Exception as e:
             print("LOOP ERROR:", e, flush=True)
