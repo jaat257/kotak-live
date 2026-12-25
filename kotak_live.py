@@ -1,5 +1,3 @@
-
-
 import os
 import time
 import threading
@@ -67,9 +65,22 @@ def fetch_loop():
                             quote_type="all",
                         )
                         print(f"QUOTE {key}:", q, flush=True)
-                        data = q.get("data", []) if isinstance(q, dict) else []
+                        if isinstance(q, list):
+                            data = q
+                        elif isinstance(q, dict):
+                            data = q.get("data", []) or []
+                            if isinstance(data, dict):
+                                data = [data]
+                        else:
+                            data = []
                         for item in data:
-                            ltp = item.get("ltp") or item.get("last_traded_price") or item.get("lastPrice") or 0
+                            if not isinstance(item, dict):
+                                continue
+                            raw = item.get("ltp") or item.get("last_traded_price") or item.get("lastPrice") or item.get("close") or 0
+                            try:
+                                ltp = float(raw)
+                            except:
+                                ltp = 0
                             if ltp:
                                 quotes_data[key] = ltp
                     except Exception as e:
