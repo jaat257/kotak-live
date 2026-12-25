@@ -1,12 +1,8 @@
-import os
-import time
-import threading
-import pyotp
+import os, re, time, threading, pyotp
 from flask import Flask, jsonify
 from neo_api_client import NeoAPI
 
 app = Flask(__name__)
-
 @app.after_request
 def add_cors(resp):
     resp.headers["Access-Control-Allow-Origin"] = "*"
@@ -19,7 +15,6 @@ NEO_MOBILE = os.getenv("NEO_MOBILE")
 NEO_UCC = os.getenv("NEO_UCC")
 NEO_TOTP_SECRET = os.getenv("NEO_TOTP_SECRET")
 NEO_MPIN = os.getenv("NEO_MPIN")
-
 if NEO_MOBILE and not NEO_MOBILE.startswith("+"):
     NEO_MOBILE = "+91" + NEO_MOBILE
 
@@ -49,12 +44,7 @@ def login():
         logged_in = False
         return False
 
-SYMBOLS = [
-    ("NIFTY", "nse_cm", "Nifty 50"),
-    ("BANKNIFTY", "nse_cm", "Nifty Bank"),
-    ("SENSEX", "bse_cm", "SENSEX"),
-]
-
+SYMBOLS = [("NIFTY","nse_cm","Nifty 50"),("BANKNIFTY","nse_cm","Nifty Bank"),("SENSEX","bse_cm","SENSEX")]
 prev_oi_map = {}
 
 def get_oi_from_item(item):
@@ -74,15 +64,31 @@ def get_oi_from_item(item):
         return 0
 
 def get_strike(item):
-    v = item.get("strkPrc") or item.get("strikePrice") or item.get("strike") or 0
-    try:
-        return float(v)
-    except:
-        return 0
+    # 1. सीधा strike key
+    for k in ["strkPrc","strikePrice","strike","stkPrc","strike_price","strk"]:
+        v = item.get(k)
+        if v:
+            try:
+                f = float(v)
+                if f > 0:
+                    return f
+            except:
+                pass
+    # 2. inst से निकालो - जैसे NIFTY26DEC23300CE -> 23300
+    inst = str(item.get("inst") or item.get("symbol") or "")
+    m = re.findall(r"(\d{4,6})(CE|PE)$", inst)
+    if m:
+        try:
+            return float(m[0][0])
+        except:
+            pass
+    return 0
 
 def fetch_oi_one(symbol):
+    # SENSEX के लिए bse_fo, बाकी के लिए nse_fo
+    seg = "bse_fo" if symbol == "SENSEX" else "nse_fo"
     try:
-        chain = client.option_chain("nse_fo", symbol)
+        chain = client.option_chain(seg, symbol)
         if not isinstance(chain, dict):
             print(f"{symbol} CHAIN NOT DICT", flush=True)
             return
@@ -100,11 +106,11 @@ def fetch_oi_one(symbol):
         for x in calls:
             if isinstance(x, dict):
                 s = get_strike(x)
-                pain_map[s] = pain_map.get(s, 0) + get_oi_from_item(x)
+                if s: pain_map[s] = pain_map.get(s, 0) + get_oi_from_item(x)
         for x in puts:
             if isinstance(x, dict):
                 s = get_strike(x)
-                pain_map[s] = pain_map.get(s, 0) + get_oi_from_item(x)
+                if s: pain_map[s] = pain_map.get(s, 0) + get_oi_from_item(x)
         max_pain = max(pain_map, key=pain_map.get) if pain_map else 0
         total = ce_oi + pe_oi
         pcr = round(pe_oi / ce_oi, 3) if ce_oi else 0
@@ -120,16 +126,15 @@ def fetch_oi_one(symbol):
             quotes_data["OI"] = total
             quotes_data["PCR"] = pcr
             quotes_data["OI_CHANGE_PCT"] = chg
-        print(f"OI OK {symbol}: CE={ce_oi} PE={pe_oi} PCR={pcr} MAXPAIN={max_pain}", flush=True)
+        print(f"OI OK {symbol} [{seg}]: CE={ce_oi} PE={pe_oi} PCR={pcr} MAXPAIN={max_pain}", flush=True)
     except Exception as e:
         print(f"FETCH OI ERROR {symbol}:", e, flush=True)
 
 def fetch_oi_all():
-    for sym in ["NIFTY", "BANKNIFTY", "SENSEX"]:
+    for sym in ["NIFTY","BANKNIFTY","SENSEX"]:
         fetch_oi_one(sym)
 
 def fetch_loop():
-    global quotes_data
     oi_counter = 0
     while True:
         try:
@@ -139,24 +144,14 @@ def fetch_loop():
                 for key, segment, name in SYMBOLS:
                     try:
                         q = client.quotes(instrument_tokens=[{"instrument_token": name, "exchange_segment": segment}], quote_type="all")
-                        if isinstance(q, list):
-                            data = q
-                        elif isinstance(q, dict):
-                            data = q.get("data", []) or []
-                            if isinstance(data, dict):
-                                data = [data]
-                        else:
-                            data = []
+                        data = q if isinstance(q, list) else (q.get("data", []) if isinstance(q, dict) else [])
+                        if isinstance(data, dict): data = [data]
                         for item in data:
-                            if not isinstance(item, dict):
-                                continue
+                            if not isinstance(item, dict): continue
                             raw = item.get("ltp") or item.get("last_traded_price") or item.get("lastPrice") or item.get("close") or 0
-                            try:
-                                ltp = float(raw)
-                            except:
-                                ltp = 0
-                            if ltp:
-                                quotes_data[key] = ltp
+                            try: ltp = float(raw)
+                            except: ltp = 0
+                            if ltp: quotes_data[key] = ltp
                     except Exception as e:
                         print(f"QUOTE FAILED {key}:", e, flush=True)
                 oi_counter += 1
@@ -171,11 +166,9 @@ def fetch_loop():
 @app.route("/")
 def home():
     return jsonify(quotes_data)
-
 @app.route("/live_price.json")
 def live_price():
     return jsonify(quotes_data)
-
 @app.route("/status")
 def status():
     return jsonify({"logged_in": logged_in, "quotes": quotes_data})
