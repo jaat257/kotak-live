@@ -1,3 +1,5 @@
+
 Flask
-neo_api_client
+kotakneoapi
 pyotp
+gunicorn
