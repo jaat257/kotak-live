@@ -1,3 +1,5 @@
+
+
 import os
 import time
 import threading
@@ -6,6 +8,13 @@ from flask import Flask, jsonify
 from neo_api_client import NeoAPI
 
 app = Flask(__name__)
+
+@app.after_request
+def add_cors(resp):
+    resp.headers["Access-Control-Allow-Origin"] = "*"
+    resp.headers["Access-Control-Allow-Headers"] = "*"
+    resp.headers["Access-Control-Allow-Methods"] = "*"
+    return resp
 
 NEO_CONSUMER_KEY = os.getenv("NEO_CONSUMER_KEY")
 NEO_MOBILE = os.getenv("NEO_MOBILE")
@@ -36,7 +45,6 @@ def login():
         logged_in = False
         return False
 
-# Ek-ek karke maango, taaki ek galat ho to baaki 2 ki price aa jaaye
 SYMBOLS = [
     ("NIFTY", "nse_cm", "Nifty 50"),
     ("BANKNIFTY", "nse_cm", "Nifty Bank"),
@@ -74,6 +82,10 @@ def fetch_loop():
 
 @app.route("/")
 def home():
+    return jsonify(quotes_data)
+
+@app.route("/live_price.json")
+def live_price():
     return jsonify(quotes_data)
 
 @app.route("/status")
