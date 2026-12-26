@@ -27,7 +27,18 @@ quotes_data = {
     "SENSEX_CE_OI": 0, "SENSEX_PE_OI": 0, "SENSEX_PCR": 0, "SENSEX_OI_CHANGE_PCT": 0, "SENSEX_MAX_PAIN": 0,
     "OI": 0, "PCR": 0, "OI_CHANGE_PCT": 0,
     "FII_NET": 0, "DII_NET": 0, "FII_BUY": 0, "FII_SELL": 0, "DII_BUY": 0, "DII_SELL": 0, "FII_DATE": "",
+    # NEW - VIX + VOLUME + GAP + TREND
+    "VIX": 0, "VIX_REAL": 0,
+    "VOLUME": 0, "NIFTY_VOLUME": 0, "BANKNIFTY_VOLUME": 0, "SENSEX_VOLUME": 0,
+    "NIFTY_OPEN": 0, "NIFTY_PREV_CLOSE": 0, "NIFTY_GAP_PCT": 0,
+    "BANKNIFTY_OPEN": 0, "BANKNIFTY_PREV_CLOSE": 0, "BANKNIFTY_GAP_PCT": 0,
+    "SENSEX_OPEN": 0, "SENSEX_PREV_CLOSE": 0, "SENSEX_GAP_PCT": 0,
+    "TREND_15M": "WAIT", "NIFTY_TREND_15M": "WAIT", "BANKNIFTY_TREND_15M": "WAIT",
+    "PRICE_15M_AGO": 0,
 }
+
+# History for 15M Trend - Price + Time store hoga
+price_history = {"NIFTY": [], "BANKNIFTY": [], "SENSEX": []}
 
 def login():
     global client, logged_in
@@ -46,6 +57,7 @@ def login():
         return False
 
 SYMBOLS = [("NIFTY","nse_cm","Nifty 50"),("BANKNIFTY","nse_cm","Nifty Bank"),("SENSEX","bse_cm","SENSEX")]
+VIX_SYMBOLS = [("VIX","nse_cm","India VIX"),("VIX","nse_cm","Nifty VIX"),("VIX","nse_cm","INDIA VIX")]
 prev_oi_map = {}
 
 def get_oi_from_item(item):
@@ -64,6 +76,35 @@ def get_oi_from_item(item):
     except:
         return 0
 
+def get_num(item, keys):
+    for k in keys:
+        try:
+            v = item.get(k)
+            if isinstance(v, dict):
+                v = v.get("cur") or v.get("value") or 0
+            if v:
+                f = float(v)
+                if f != 0:
+                    return f
+        except:
+            pass
+    # quote ke andar bhi check karo
+    try:
+        q = item.get("quote") or {}
+        if isinstance(q, dict):
+            for k in keys:
+                v = q.get(k)
+                if v:
+                    try:
+                        f = float(v)
+                        if f != 0:
+                            return f
+                    except:
+                        pass
+    except:
+        pass
+    return 0
+
 def get_strike(item):
     for k in ["strkPrc","strikePrice","strike","stkPrc","strike_price","strk"]:
         v = item.get(k)
@@ -78,6 +119,32 @@ def get_strike(item):
         try: return float(m[0][0])
         except: pass
     return 0
+
+def calc_trend_15m(sym):
+    try:
+        hist = price_history.get(sym, [])
+        if len(hist) < 2:
+            return "WAIT"
+        now = time.time()
+        now_price = hist[-1][1]
+        # 15 Min pehle wala price dhoondo
+        old = None
+        for t, p in hist:
+            if now - t >= 900:  # 15 Min = 900 Sec
+                old = p
+            else:
+                break
+        if old is None or old == 0:
+            # Agar 15 Min ka data nahi hai to sabse purana wala lo
+            old = hist[0][1]
+        if now_price > old:
+            return "UP"
+        elif now_price < old:
+            return "DOWN"
+        else:
+            return "WAIT"
+    except:
+        return "WAIT"
 
 def fetch_oi_one(symbol):
     seg = "bse_fo" if symbol == "SENSEX" else "nse_fo"
@@ -125,6 +192,27 @@ def fetch_oi_one(symbol):
 def fetch_oi_all():
     for sym in ["NIFTY","BANKNIFTY","SENSEX"]:
         fetch_oi_one(sym)
+
+def fetch_vix():
+    # VIX - 3 naam try karo, jo milega wo le lo
+    for key, segment, name in VIX_SYMBOLS:
+        try:
+            q = client.quotes(instrument_tokens=[{"instrument_token": name, "exchange_segment": segment}], quote_type="all")
+            data = q if isinstance(q, list) else (q.get("data", []) if isinstance(q, dict) else [])
+            if isinstance(data, dict): data = [data]
+            for item in data:
+                if not isinstance(item, dict): continue
+                raw = item.get("ltp") or item.get("last_traded_price") or item.get("lastPrice") or item.get("close") or 0
+                try: ltp = float(raw)
+                except: ltp = 0
+                if ltp and 5 < ltp < 60:
+                    quotes_data["VIX"] = round(ltp, 2)
+                    quotes_data["VIX_REAL"] = round(ltp, 2)
+                    print(f"VIX OK: {ltp} from {name}", flush=True)
+                    return True
+        except Exception as e:
+            print(f"VIX FAILED {name}:", e, flush=True)
+    return False
 
 def fetch_fii_dii():
     try:
@@ -184,13 +272,49 @@ def fetch_loop():
                             raw = item.get("ltp") or item.get("last_traded_price") or item.get("lastPrice") or item.get("close") or 0
                             try: ltp = float(raw)
                             except: ltp = 0
-                            if ltp: quotes_data[key] = ltp
+                            if ltp:
+                                quotes_data[key] = ltp
+                                # History me daalo - Trend ke liye
+                                hist = price_history.get(key, [])
+                                hist.append((time.time(), ltp))
+                                # Sirf last 30 Min ka data rakho
+                                hist = [x for x in hist if time.time() - x[0] < 1800]
+                                price_history[key] = hist
+                            # VOLUME - alag-alag naam try karo
+                            vol = get_num(item, ["volume","totalTradedVolume","tradedVolume","vol","totVol","totalVolume"])
+                            if vol:
+                                quotes_data[f"{key}_VOLUME"] = int(vol)
+                                if key == "NIFTY":
+                                    quotes_data["VOLUME"] = int(vol)
+                            # OPEN + PREV CLOSE - Gap ke liye
+                            op = get_num(item, ["open","openPrice","o"])
+                            cl = get_num(item, ["prevClose","previousClose","close","prev_close","pClose"])
+                            if op:
+                                quotes_data[f"{key}_OPEN"] = op
+                            if cl:
+                                quotes_data[f"{key}_PREV_CLOSE"] = cl
+                            if op and cl and cl != 0:
+                                gap = round((op - cl) / cl * 100, 2)
+                                quotes_data[f"{key}_GAP_PCT"] = gap
                     except Exception as e:
                         print(f"QUOTE FAILED {key}:", e, flush=True)
+                # VIX - har 3rd loop me
                 oi_counter += 1
+                if oi_counter % 3 == 1:
+                    fetch_vix()
                 if oi_counter % 3 == 0:
                     fetch_oi_all()
+                # TREND 15M update karo
+                for sym in ["NIFTY","BANKNIFTY"]:
+                    t = calc_trend_15m(sym)
+                    quotes_data[f"{sym}_TREND_15M"] = t
+                quotes_data["TREND_15M"] = quotes_data.get("NIFTY_TREND_15M", "WAIT")
+                # PRICE_15M_AGO - NIFTY ka
+                hist_n = price_history.get("NIFTY", [])
+                if hist_n:
+                    quotes_data["PRICE_15M_AGO"] = hist_n[0][1]
                 quotes_data["time"] = time.strftime("%H:%M:%S")
+                print(f"LOOP OK: NIFTY={quotes_data['NIFTY']} VIX={quotes_data['VIX']} VOL={quotes_data['VOLUME']} GAP={quotes_data['NIFTY_GAP_PCT']}% TREND={quotes_data['TREND_15M']}", flush=True)
         except Exception as e:
             print("LOOP ERROR:", e, flush=True)
             login()
