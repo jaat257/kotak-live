@@ -51,8 +51,8 @@ def login():
         return False
 SYMBOLS = [("NIFTY","nse_cm","Nifty 50"),("BANKNIFTY","nse_cm","Nifty Bank"),("SENSEX","bse_cm","SENSEX")]
 VIX_SYMBOLS = [("VIX","nse_cm","India VIX"),("VIX","nse_cm","Nifty VIX"),("VIX","nse_cm","INDIA VIX")]
-# GURU FIX - FUTURE SYMBOLS - Volume के लिए
-FUT_SYMBOLS = [("NIFTY","nse_fo","Nifty 50"),("BANKNIFTY","nse_fo","Nifty Bank"),("SENSEX","bse_fo","SENSEX")]
+# GURU FIX - FUTURE SYMBOLS - Kotak वाला Format - बिना Space के - Dec 2026 Expiry = 26DEC
+FUT_SYMBOLS = [("NIFTY","nse_fo","NIFTY26DECFUT"),("BANKNIFTY","nse_fo","BANKNIFTY26DECFUT"),("SENSEX","bse_fo","SENSEX26DECFUT")]
 prev_oi_map = {}
 def get_oi_from_item(item):
     try:
@@ -178,29 +178,38 @@ def fetch_oi_one(symbol):
 def fetch_oi_all():
     for sym in ["NIFTY","BANKNIFTY","SENSEX"]:
         fetch_oi_one(sym)
-# GURU FIX - FUTURE VOLUME - यही Real Volume है
+# GURU FIX - FUTURE VOLUME - कई नाम Try करेगा - जो चलेगा वो ले लेगा
 def fetch_fut_volume():
-    for key, segment, name in FUT_SYMBOLS:
-        try:
-            q = client.quotes(instrument_tokens=[{"instrument_token": name, "exchange_segment": segment}], quote_type="all")
-            data = q if isinstance(q, list) else (q.get("data", []) if isinstance(q, dict) else [])
-            if isinstance(data, dict): data = [data]
-            found = False
-            for item in data:
-                if not isinstance(item, dict): continue
-                vol = get_num(item, ["volume","totalTradedVolume","tradedVolume","vol","totVol","totalVolume"])
-                if vol and vol > 0:
-                    quotes_data[f"{key}_VOLUME"] = int(vol)
-                    quotes_data[f"{key}_FUT_VOLUME"] = int(vol)
-                    if key == "NIFTY":
-                        quotes_data["VOLUME"] = int(vol)
-                    print(f"FUT VOL OK {key}: {int(vol)} from {name} [{segment}]", flush=True)
-                    found = True
+    candidates = {
+        "NIFTY": ["NIFTY26DECFUT","NIFTY26JANFUT","NIFTY25DECFUT","NIFTY26DECFUT"],
+        "BANKNIFTY": ["BANKNIFTY26DECFUT","BANKNIFTY26JANFUT","BANKNIFTY25DECFUT"],
+        "SENSEX": ["SENSEX26DECFUT","SENSEX26JANFUT","SENSEX25DECFUT"],
+    }
+    for key, segment, _ in FUT_SYMBOLS:
+        found = False
+        for name in candidates.get(key, []):
+            try:
+                q = client.quotes(instrument_tokens=[{"instrument_token": name, "exchange_segment": segment}], quote_type="all")
+                data = q if isinstance(q, list) else (q.get("data", []) if isinstance(q, dict) else [])
+                if isinstance(data, dict): data = [data]
+                for item in data:
+                    if not isinstance(item, dict): continue
+                    vol = get_num(item, ["volume","totalTradedVolume","tradedVolume","vol","totVol","totalVolume"])
+                    if vol and vol > 0:
+                        quotes_data[f"{key}_VOLUME"] = int(vol)
+                        quotes_data[f"{key}_FUT_VOLUME"] = int(vol)
+                        if key == "NIFTY":
+                            quotes_data["VOLUME"] = int(vol)
+                        print(f"FUT VOL OK {key}: {int(vol)} from {name} [{segment}]", flush=True)
+                        found = True
+                        break
+                if found:
                     break
-            if not found:
-                print(f"FUT VOL NOT FOUND {key} - {name} - Expiry वाला नाम Try करो - जैसे NIFTY 25DEC FUT", flush=True)
-        except Exception as e:
-            print(f"FUT VOL ERROR {key}:", e, flush=True)
+            except Exception as e:
+                print(f"FUT VOL TRY FAIL {key} {name}: {e}", flush=True)
+                continue
+        if not found:
+            print(f"FUT VOL NOT FOUND {key} - All Names Fail - Kotak App में Future का नाम देखो", flush=True)
 def fetch_vix():
     for key, segment, name in VIX_SYMBOLS:
         try:
@@ -282,8 +291,6 @@ def fetch_loop():
                                 hist.append((time.time(), ltp))
                                 hist = [x for x in hist if time.time() - x[0] < 1800]
                                 price_history[key] = hist
-                            # GURU FIX - Index वाला Volume मत लो - 0 ही आएगा - Future वाला fetch_fut_volume() से आएगा
-                            # इसलिए यहाँ Volume वाला Code हटा दिया है
                             op = get_num(item, ["open","openPrice","o"])
                             cl = get_num(item, ["prevClose","previousClose","close","prev_close","pClose"])
                             if op:
@@ -298,7 +305,6 @@ def fetch_loop():
                 oi_counter += 1
                 if oi_counter % 3 == 1:
                     fetch_vix()
-                # GURU FIX - FUTURE VOLUME हर Loop में
                 fetch_fut_volume()
                 if oi_counter % 3 == 0:
                     fetch_oi_all()
