@@ -51,8 +51,7 @@ def login():
         return False
 SYMBOLS = [("NIFTY","nse_cm","Nifty 50"),("BANKNIFTY","nse_cm","Nifty Bank"),("SENSEX","bse_cm","SENSEX")]
 VIX_SYMBOLS = [("VIX","nse_cm","India VIX"),("VIX","nse_cm","Nifty VIX"),("VIX","nse_cm","INDIA VIX")]
-# GURU FIX - FUTURE SYMBOLS - Kotak वाला Format - बिना Space के - Dec 2026 Expiry = 26DEC
-FUT_SYMBOLS = [("NIFTY","nse_fo","NIFTY26DECFUT"),("BANKNIFTY","nse_fo","BANKNIFTY26DECFUT"),("SENSEX","bse_fo","SENSEX26DECFUT")]
+FUT_SYMBOLS = [("NIFTY","nse_fo","NIFTY31DEC26FUT"),("BANKNIFTY","nse_fo","BANKNIFTY31DEC26FUT"),("SENSEX","bse_fo","SENSEX31DEC26FUT")]
 prev_oi_map = {}
 def get_oi_from_item(item):
     try:
@@ -178,16 +177,16 @@ def fetch_oi_one(symbol):
 def fetch_oi_all():
     for sym in ["NIFTY","BANKNIFTY","SENSEX"]:
         fetch_oi_one(sym)
-# GURU FIX - FUTURE VOLUME - कई नाम Try करेगा - जो चलेगा वो ले लेगा
+# GURU FIX - VOLUME - Option Chain से - Future Fail हो तो भी Volume आएगा
 def fetch_fut_volume():
-    candidates = {
-        "NIFTY": ["NIFTY26DECFUT","NIFTY26JANFUT","NIFTY25DECFUT","NIFTY26DECFUT"],
-        "BANKNIFTY": ["BANKNIFTY26DECFUT","BANKNIFTY26JANFUT","BANKNIFTY25DECFUT"],
-        "SENSEX": ["SENSEX26DECFUT","SENSEX26JANFUT","SENSEX25DECFUT"],
+    fut_candidates = {
+        "NIFTY": ["NIFTY31DEC26FUT","NIFTY28JAN27FUT","NIFTY26DECFUT"],
+        "BANKNIFTY": ["BANKNIFTY31DEC26FUT","BANKNIFTY28JAN27FUT","BANKNIFTY26DECFUT"],
+        "SENSEX": ["SENSEX31DEC26FUT","SENSEX28JAN27FUT"],
     }
     for key, segment, _ in FUT_SYMBOLS:
         found = False
-        for name in candidates.get(key, []):
+        for name in fut_candidates.get(key, []):
             try:
                 q = client.quotes(instrument_tokens=[{"instrument_token": name, "exchange_segment": segment}], quote_type="all")
                 data = q if isinstance(q, list) else (q.get("data", []) if isinstance(q, dict) else [])
@@ -200,16 +199,41 @@ def fetch_fut_volume():
                         quotes_data[f"{key}_FUT_VOLUME"] = int(vol)
                         if key == "NIFTY":
                             quotes_data["VOLUME"] = int(vol)
-                        print(f"FUT VOL OK {key}: {int(vol)} from {name} [{segment}]", flush=True)
+                        print(f"FUT VOL OK {key}: {int(vol)} from {name}", flush=True)
                         found = True
                         break
-                if found:
-                    break
-            except Exception as e:
-                print(f"FUT VOL TRY FAIL {key} {name}: {e}", flush=True)
+                if found: break
+            except:
                 continue
         if not found:
-            print(f"FUT VOL NOT FOUND {key} - All Names Fail - Kotak App में Future का नाम देखो", flush=True)
+            try:
+                seg2 = "bse_fo" if key == "SENSEX" else "nse_fo"
+                chain = client.option_chain(seg2, key)
+                if isinstance(chain, dict):
+                    calls = chain.get("call") or chain.get("CE") or []
+                    puts = chain.get("put") or chain.get("PE") or []
+                    if not calls and not puts:
+                        rows = chain.get("data") or []
+                        for r in rows:
+                            if isinstance(r, dict):
+                                if r.get("call"): calls.append(r.get("call"))
+                                if r.get("put"): puts.append(r.get("put"))
+                    total_vol = 0
+                    for x in calls + puts:
+                        if isinstance(x, dict):
+                            v = get_num(x, ["volume","totalTradedVolume","tradedVolume","vol","totVol","totalVolume"])
+                            total_vol += int(v) if v else 0
+                    if total_vol > 0:
+                        quotes_data[f"{key}_VOLUME"] = int(total_vol)
+                        quotes_data[f"{key}_FUT_VOLUME"] = int(total_vol)
+                        if key == "NIFTY":
+                            quotes_data["VOLUME"] = int(total_vol)
+                        print(f"OPT VOL OK {key}: {int(total_vol)} from Option Chain", flush=True)
+                        found = True
+            except Exception as e:
+                print(f"OPT VOL FAIL {key}: {e}", flush=True)
+        if not found:
+            print(f"FUT VOL NOT FOUND {key} - Future + Option दोनों Fail", flush=True)
 def fetch_vix():
     for key, segment, name in VIX_SYMBOLS:
         try:
