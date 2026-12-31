@@ -1,4 +1,4 @@
-import os, re, time, threading, pyotp, requests
+import os, re, time, threading, pyotp, requests, json
 from flask import Flask, jsonify
 from neo_api_client import NeoAPI
 app = Flask(__name__)
@@ -30,10 +30,60 @@ quotes_data = {
     "NIFTY_OPEN": 0, "NIFTY_PREV_CLOSE": 0, "NIFTY_GAP_PCT": 0,
     "BANKNIFTY_OPEN": 0, "BANKNIFTY_PREV_CLOSE": 0, "BANKNIFTY_GAP_PCT": 0,
     "SENSEX_OPEN": 0, "SENSEX_PREV_CLOSE": 0, "SENSEX_GAP_PCT": 0,
+    # ===== CPR LIVE - FILE 119 के लिए - NEW =====
+    "NIFTY_PDH": 0, "NIFTY_PDL": 0, "NIFTY_HIGH": 0, "NIFTY_LOW": 0,
+    "BANKNIFTY_PDH": 0, "BANKNIFTY_PDL": 0, "BANKNIFTY_HIGH": 0, "BANKNIFTY_LOW": 0,
+    "SENSEX_PDH": 0, "SENSEX_PDL": 0, "SENSEX_HIGH": 0, "SENSEX_LOW": 0,
+    "PDH": 0, "PDL": 0,
+    "ADVANCES": 0, "DECLINES": 0,
     "TREND_15M": "WAIT", "NIFTY_TREND_15M": "WAIT", "BANKNIFTY_TREND_15M": "WAIT",
     "PRICE_15M_AGO": 0,
 }
 price_history = {"NIFTY": [], "BANKNIFTY": [], "SENSEX": []}
+# ===== CPR - Prev Day + Day High/Low Track =====
+_prev_day_file = "prev_day.json"
+_prev_day = {"NIFTY": {"hi": 0, "lo": 0, "close": 0}, "BANKNIFTY": {"hi": 0, "lo": 0, "close": 0}, "SENSEX": {"hi": 0, "lo": 0, "close": 0}}
+_day_track = {"NIFTY": {"hi": 0, "lo": 0, "date": ""}, "BANKNIFTY": {"hi": 0, "lo": 0, "date": ""}, "SENSEX": {"hi": 0, "lo": 0, "date": ""}}
+try:
+    if os.path.exists(_prev_day_file):
+        _prev_day = json.load(open(_prev_day_file))
+except:
+    pass
+def _save_prev_day():
+    try:
+        json.dump(_prev_day, open(_prev_day_file, "w"))
+    except:
+        pass
+def _today_str():
+    return time.strftime("%Y-%m-%d")
+def _update_day_and_prev(sym, ltp, high, low, prev_close):
+    # Date बदली तो कल का Day High/Low ही आज का PDH/PDL बन जाएगा
+    today = _today_str()
+    tr = _day_track.get(sym, {"hi": 0, "lo": 0, "date": ""})
+    if tr.get("date") != today:
+        if tr.get("hi") and tr.get("lo"):
+            _prev_day[sym] = {"hi": tr["hi"], "lo": tr["lo"], "close": prev_close or _prev_day.get(sym, {}).get("close", 0)}
+            _save_prev_day()
+        _day_track[sym] = {"hi": ltp, "lo": ltp, "date": today}
+        tr = _day_track[sym]
+    if ltp:
+        if not tr["hi"] or ltp > tr["hi"]: tr["hi"] = ltp
+        if not tr["lo"] or ltp < tr["lo"]: tr["lo"] = ltp
+    # Kotak से PDH/PDL आया तो वही Use करो, नहीं आया तो Saved Prev Day Use करो
+    pd = _prev_day.get(sym, {})
+    if high and low:
+        # Kotak कभी-कभी High/Low में Prev High/Low भी देता है - अगर High > Day High है तो वो Prev है
+        pass
+    if pd.get("hi"): quotes_data[f"{sym}_PDH"] = pd["hi"]
+    if pd.get("lo"): quotes_data[f"{sym}_PDL"] = pd["lo"]
+    if pd.get("close"): quotes_data[f"{sym}_PREV_CLOSE"] = pd["close"]
+    if sym == "NIFTY":
+        if pd.get("hi"): quotes_data["PDH"] = pd["hi"]
+        if pd.get("lo"): quotes_data["PDL"] = pd["lo"]
+    # आज का High/Low भी भेज दो - FILE 119 Fallback के काम आएगा
+    if tr.get("hi"): quotes_data[f"{sym}_HIGH"] = tr["hi"]
+    if tr.get("lo"): quotes_data[f"{sym}_LOW"] = tr["lo"]
+    return
 def login():
     global client, logged_in
     try:
@@ -177,7 +227,6 @@ def fetch_oi_one(symbol):
 def fetch_oi_all():
     for sym in ["NIFTY","BANKNIFTY","SENSEX"]:
         fetch_oi_one(sym)
-# GURU FIX - VOLUME - Option Chain से - Future Fail हो तो भी Volume आएगा
 def fetch_fut_volume():
     fut_candidates = {
         "NIFTY": ["NIFTY31DEC26FUT","NIFTY28JAN27FUT","NIFTY26DECFUT"],
@@ -316,14 +365,35 @@ def fetch_loop():
                                 hist = [x for x in hist if time.time() - x[0] < 1800]
                                 price_history[key] = hist
                             op = get_num(item, ["open","openPrice","o"])
-                            cl = get_num(item, ["prevClose","previousClose","close","prev_close","pClose"])
+                            cl = get_num(item, ["prevClose","previousClose","close","prev_close","pClose","prev_close_price"])
+                            # ===== CPR - Kotak से High/Low + Prev High/Low =====
+                            hi = get_num(item, ["high","highPrice","h","dayHigh","day_high"])
+                            lo = get_num(item, ["low","lowPrice","l","dayLow","day_low"])
+                            pdh = get_num(item, ["prevHigh","previousHigh","prev_high","prevDayHigh","prev_day_high","52WeekHigh"])
+                            pdl = get_num(item, ["prevLow","previousLow","prev_low","prevDayLow","prev_day_low","52WeekLow"])
                             if op:
                                 quotes_data[f"{key}_OPEN"] = op
                             if cl:
                                 quotes_data[f"{key}_PREV_CLOSE"] = cl
+                                # Prev Close आया तो Prev Day Close Update कर दो
+                                try:
+                                    _prev_day[key]["close"] = cl
+                                except: pass
+                            if pdh:
+                                _prev_day[key]["hi"] = pdh
+                                quotes_data[f"{key}_PDH"] = pdh
+                                if key == "NIFTY": quotes_data["PDH"] = pdh
+                                _save_prev_day()
+                            if pdl:
+                                _prev_day[key]["lo"] = pdl
+                                quotes_data[f"{key}_PDL"] = pdl
+                                if key == "NIFTY": quotes_data["PDL"] = pdl
+                                _save_prev_day()
                             if op and cl and cl != 0:
                                 gap = round((op - cl) / cl * 100, 2)
                                 quotes_data[f"{key}_GAP_PCT"] = gap
+                            # Day High/Low Track + Prev Day Roll Over
+                            _update_day_and_prev(key, ltp, hi, lo, cl)
                     except Exception as e:
                         print(f"QUOTE FAILED {key}:", e, flush=True)
                 oi_counter += 1
@@ -340,7 +410,7 @@ def fetch_loop():
                 if hist_n:
                     quotes_data["PRICE_15M_AGO"] = hist_n[0][1]
                 quotes_data["time"] = time.strftime("%H:%M:%S")
-                print(f"LOOP OK: NIFTY={quotes_data['NIFTY']} VIX={quotes_data['VIX']} VOL={quotes_data['VOLUME']} NIFTY_FUT_VOL={quotes_data.get('NIFTY_FUT_VOLUME')} GAP={quotes_data['NIFTY_GAP_PCT']}% TREND={quotes_data['TREND_15M']}", flush=True)
+                print(f"LOOP OK: NIFTY={quotes_data['NIFTY']} VIX={quotes_data['VIX']} VOL={quotes_data['VOLUME']} NIFTY_FUT_VOL={quotes_data.get('NIFTY_FUT_VOLUME')} GAP={quotes_data['NIFTY_GAP_PCT']}% TREND={quotes_data['TREND_15M']} PDH={quotes_data.get('NIFTY_PDH')} PDL={quotes_data.get('NIFTY_PDL')} PREV={quotes_data.get('NIFTY_PREV_CLOSE')}", flush=True)
         except Exception as e:
             print("LOOP ERROR:", e, flush=True)
             login()
