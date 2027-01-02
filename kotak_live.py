@@ -37,7 +37,41 @@ quotes_data = {
     "ADVANCES": 0, "DECLINES": 0,
     "TREND_15M": "WAIT", "NIFTY_TREND_15M": "WAIT", "BANKNIFTY_TREND_15M": "WAIT",
     "PRICE_15M_AGO": 0,
+    # ===== NEW - 25 STOCK - alag se - purana kuch nahi todega =====
+    "STOCKS": {},
+    "STOCKS_TIME": "",
+    "STOCKS_COUNT": 0,
 }
+# ===== NEW - BEST 25 STOCK - Roz Momentum wale - High Beta + High Volume =====
+STOCK_25 = [
+    ("RELIANCE","nse_cm","RELIANCE"),
+    ("HDFCBANK","nse_cm","HDFCBANK"),
+    ("ICICIBANK","nse_cm","ICICIBANK"),
+    ("SBIN","nse_cm","SBIN"),
+    ("INFY","nse_cm","INFY"),
+    ("TCS","nse_cm","TCS"),
+    ("TATAMOTORS","nse_cm","TATAMOTORS"),
+    ("TITAN","nse_cm","TITAN"),
+    ("TATASTEEL","nse_cm","TATASTEEL"),
+    ("JSWSTEEL","nse_cm","JSWSTEEL"),
+    ("ADANIENT","nse_cm","ADANIENT"),
+    ("ADANIPORTS","nse_cm","ADANIPORTS"),
+    ("BAJFINANCE","nse_cm","BAJFINANCE"),
+    ("LT","nse_cm","LT"),
+    ("NTPC","nse_cm","NTPC"),
+    ("POWERGRID","nse_cm","POWERGRID"),
+    ("ONGC","nse_cm","ONGC"),
+    ("TATAPOWER","nse_cm","TATAPOWER"),
+    ("BHEL","nse_cm","BHEL"),
+    ("SUZLON","nse_cm","SUZLON"),
+    ("YESBANK","nse_cm","YESBANK"),
+    ("IDEA","nse_cm","IDEA"),
+    ("RVNL","nse_cm","RVNL"),
+    ("BEL","nse_cm","BEL"),
+    ("IRFC","nse_cm","IRFC"),
+]
+_stock_prev_close = {}
+_stock_prev_oi = {}
 price_history = {"NIFTY": [], "BANKNIFTY": [], "SENSEX": []}
 _prev_day_file = "prev_day.json"
 _prev_day = {"NIFTY": {"hi": 0, "lo": 0, "close": 0}, "BANKNIFTY": {"hi": 0, "lo": 0, "close": 0}, "SENSEX": {"hi": 0, "lo": 0, "close": 0}}
@@ -76,7 +110,6 @@ def _update_day_and_prev(sym, ltp, high, low, prev_close):
     if tr.get("hi"): quotes_data[f"{sym}_HIGH"] = tr["hi"]
     if tr.get("lo"): quotes_data[f"{sym}_LOW"] = tr["lo"]
     return
-# ===== CPR DAILY AUTO UPDATE - रोज सुबह 1 बार - दिन भर Same =====
 _prev_day_date = {"date": ""}
 def fetch_prev_day_daily():
     today = time.strftime("%Y-%m-%d")
@@ -125,7 +158,7 @@ def fetch_prev_day_daily():
                 if tr.get("hi") and tr.get("lo"):
                     quotes_data[f"{sym}_PDH"] = tr["hi"]
                     quotes_data[f"{sym}_PDL"] = tr["lo"]
-                    print(f"CPR FALLBACK {sym}: PDH={tr['hi']} PDL={tr['lo']} - Tracked से", flush=True)
+                    print(f"CPR FALLBACK {sym}: PDH={tr['hi']} PDL={tr['lo']} - Tracked se", flush=True)
     except Exception as e:
         print("CPR DAILY AUTO FAIL:", e, flush=True)
 def login():
@@ -271,6 +304,66 @@ def fetch_oi_one(symbol):
 def fetch_oi_all():
     for sym in ["NIFTY","BANKNIFTY","SENSEX"]:
         fetch_oi_one(sym)
+# ===== NEW - 25 STOCK FETCH - alag Function - NIFTY Loop ko nahi rokega =====
+def _fetch_stocks_25():
+    try:
+        if not logged_in:
+            return
+        stocks = {}
+        # Ek-ek karke - ek fail hoga to dusra chalega
+        for sym, seg, name in STOCK_25:
+            try:
+                q = client.quotes(instrument_tokens=[{"instrument_token": name, "exchange_segment": seg}], quote_type="all")
+                data = q if isinstance(q, list) else (q.get("data", []) if isinstance(q, dict) else [])
+                if isinstance(data, dict): data = [data]
+                for item in data:
+                    if not isinstance(item, dict): continue
+                    raw = item.get("ltp") or item.get("last_traded_price") or item.get("lastPrice") or item.get("close") or 0
+                    try: ltp = float(raw)
+                    except: ltp = 0
+                    if not ltp:
+                        continue
+                    vol = int(get_num(item, ["volume","totalTradedVolume","tradedVolume","vol","totVol","totalVolume"]) or 0)
+                    prev_close = get_num(item, ["prevClose","previousClose","close","prev_close","pClose"]) or _stock_prev_close.get(sym, ltp)
+                    if prev_close and prev_close != ltp:
+                        _stock_prev_close[sym] = prev_close
+                    chg_pct = round((ltp - prev_close) / prev_close * 100, 2) if prev_close else 0
+                    oi = get_oi_from_item(item)
+                    # Stock me OI nahi mile to 0 rahega - Price / Volume se hi kaam chalega
+                    prev_oi = _stock_prev_oi.get(sym, 0)
+                    oi_chg = round((oi - prev_oi) / prev_oi * 100, 2) if prev_oi and oi and prev_oi > 0 else 0
+                    if oi:
+                        _stock_prev_oi[sym] = oi
+                    op = get_num(item, ["open","openPrice","o"]) or 0
+                    hi = get_num(item, ["high","highPrice","h"]) or ltp
+                    lo = get_num(item, ["low","lowPrice","l"]) or ltp
+                    stocks[sym] = {
+                        "sym": sym, "price": round(ltp, 2), "cmp": round(ltp, 2),
+                        "volume": vol, "prev_close": round(prev_close, 2),
+                        "chg_pct": chg_pct, "oi": int(oi), "oi_chg_pct": oi_chg,
+                        "open": round(op, 2) if op else round(ltp, 2),
+                        "high": round(hi, 2), "low": round(lo, 2),
+                    }
+                    # Flat bhi daal do - 145 File dono se padh legi
+                    quotes_data[f"STOCK_{sym}_PRICE"] = round(ltp, 2)
+                    quotes_data[f"STOCK_{sym}_VOLUME"] = vol
+                    quotes_data[f"STOCK_{sym}_OI"] = int(oi)
+                    quotes_data[f"STOCK_{sym}_CHG_PCT"] = chg_pct
+                    quotes_data[f"STOCK_{sym}_PREV_CLOSE"] = round(prev_close, 2)
+                    break
+            except Exception as e:
+                # Ek Stock fail - dusre ko rokega nahi - NIFTY ko bhi nahi
+                print(f"STOCK FAIL {sym}: {e}", flush=True)
+                continue
+        if stocks:
+            quotes_data["STOCKS"] = stocks
+            quotes_data["STOCKS_COUNT"] = len(stocks)
+            quotes_data["STOCKS_TIME"] = time.strftime("%H:%M:%S")
+            print(f"STOCKS OK: {len(stocks)}/25 - {','.join([k+':'+str(v['price']) for k,v in list(stocks.items())[:5]])}...", flush=True)
+    except Exception as e:
+        print(f"STOCKS LOOP FAIL - NIFTY Safe Hai: {e}", flush=True)
+        # Yahan return - NIFTY Loop rukega nahi
+        return
 def fetch_fut_volume():
     fut_candidates = {
         "NIFTY": ["NIFTY31DEC26FUT","NIFTY28JAN27FUT","NIFTY26DECFUT"],
@@ -326,7 +419,7 @@ def fetch_fut_volume():
             except Exception as e:
                 print(f"OPT VOL FAIL {key}: {e}", flush=True)
         if not found:
-            print(f"FUT VOL NOT FOUND {key} - Future + Option दोनों Fail", flush=True)
+            print(f"FUT VOL NOT FOUND {key} - Future + Option dono Fail", flush=True)
 def fetch_vix():
     for key, segment, name in VIX_SYMBOLS:
         try:
@@ -447,6 +540,12 @@ def fetch_loop():
                 fetch_fut_volume()
                 if oi_counter % 3 == 0:
                     fetch_oi_all()
+                # ===== NEW - 25 STOCK - har 2nd Loop me - NIFTY ko Slow nahi karega =====
+                try:
+                    if oi_counter % 2 == 0:
+                        _fetch_stocks_25()
+                except Exception as e:
+                    print(f"STOCKS CALL FAIL - NIFTY Safe: {e}", flush=True)
                 for sym in ["NIFTY","BANKNIFTY"]:
                     t = calc_trend_15m(sym)
                     quotes_data[f"{sym}_TREND_15M"] = t
@@ -455,7 +554,7 @@ def fetch_loop():
                 if hist_n:
                     quotes_data["PRICE_15M_AGO"] = hist_n[0][1]
                 quotes_data["time"] = time.strftime("%H:%M:%S")
-                print(f"LOOP OK: NIFTY={quotes_data['NIFTY']} VIX={quotes_data['VIX']} VOL={quotes_data['VOLUME']} NIFTY_FUT_VOL={quotes_data.get('NIFTY_FUT_VOLUME')} GAP={quotes_data['NIFTY_GAP_PCT']}% TREND={quotes_data['TREND_15M']} PDH={quotes_data.get('NIFTY_PDH')} PDL={quotes_data.get('NIFTY_PDL')} PREV={quotes_data.get('NIFTY_PREV_CLOSE')}", flush=True)
+                print(f"LOOP OK: NIFTY={quotes_data['NIFTY']} VIX={quotes_data['VIX']} VOL={quotes_data['VOLUME']} STOCKS={quotes_data.get('STOCKS_COUNT',0)} GAP={quotes_data['NIFTY_GAP_PCT']}% TREND={quotes_data['TREND_15M']} PDH={quotes_data.get('NIFTY_PDH')} PDL={quotes_data.get('NIFTY_PDL')} PREV={quotes_data.get('NIFTY_PREV_CLOSE')}", flush=True)
         except Exception as e:
             print("LOOP ERROR:", e, flush=True)
             login()
@@ -469,6 +568,10 @@ def live_price():
 @app.route("/status")
 def status():
     return jsonify({"logged_in": logged_in, "quotes": quotes_data})
+@app.route("/stocks")
+def stocks_only():
+    # 145 File isi ko bhi padh sakti hai - sirf 25 Stock
+    return jsonify({"STOCKS": quotes_data.get("STOCKS", {}), "STOCKS_COUNT": quotes_data.get("STOCKS_COUNT", 0), "STOCKS_TIME": quotes_data.get("STOCKS_TIME", ""), "time": quotes_data.get("time", "")})
 if __name__ == "__main__":
     threading.Thread(target=fetch_loop, daemon=True).start()
     threading.Thread(target=fii_loop, daemon=True).start()
