@@ -1,4 +1,4 @@
-import os, re, time, threading, pyotp, requests, json
+import os, re, time, threading, pyotp, requests, json, csv, io
 from flask import Flask, jsonify
 from neo_api_client import NeoAPI
 app = Flask(__name__)
@@ -37,10 +37,11 @@ quotes_data = {
     "ADVANCES": 0, "DECLINES": 0,
     "TREND_15M": "WAIT", "NIFTY_TREND_15M": "WAIT", "BANKNIFTY_TREND_15M": "WAIT",
     "PRICE_15M_AGO": 0,
-    "STOCKS": {}, "STOCKS_TIME": "", "STOCKS_COUNT": 0, "STOCKS_DEBUG": "", "STOCKS_SOURCE": "NSE",
+    "STOCKS": {}, "STOCKS_TIME": "", "STOCKS_COUNT": 0, "STOCKS_DEBUG": "", "STOCKS_SOURCE": "KOTAK-AUTO-TOKEN",
 }
 STOCK_25 = ["RELIANCE","HDFCBANK","ICICIBANK","SBIN","INFY","TCS","TATAMOTORS","TITAN","TATASTEEL","JSWSTEEL","ADANIENT","ADANIPORTS","BAJFINANCE","LT","NTPC","POWERGRID","ONGC","TATAPOWER","BHEL","SUZLON","YESBANK","IDEA","RVNL","BEL","IRFC"]
 _stock_prev_close = {}
+_stock_token_map = {}
 price_history = {"NIFTY": [], "BANKNIFTY": [], "SENSEX": []}
 _prev_day_file = "prev_day.json"
 _prev_day = {"NIFTY": {"hi": 0, "lo": 0, "close": 0}, "BANKNIFTY": {"hi": 0, "lo": 0, "close": 0}, "SENSEX": {"hi": 0, "lo": 0, "close": 0}}
@@ -273,73 +274,153 @@ def fetch_oi_one(symbol):
 def fetch_oi_all():
     for sym in ["NIFTY","BANKNIFTY","SENSEX"]:
         fetch_oi_one(sym)
-_nse_session = None
-def _get_nse_session():
-    global _nse_session
+# ===== 25 STOCK - AUTO TOKEN - ALAG THREAD - NIFTY KO NAHI CHHEDEGA =====
+def _load_token_map():
+    # Ek baar hi load hoga - Scripmaster se - NIFTY ko slow nahi karega
+    global _stock_token_map
+    if _stock_token_map:
+        return _stock_token_map
+    urls = [
+        "https://e21.kotaksecurities.com/scripmaster/scripmaster.csv",
+        "https://lapi.kotaksecurities.com/scripmaster/scripmaster.csv",
+        "https://gw-napi.kotaksecurities.com/scripmaster/scripmaster.csv",
+    ]
+    for u in urls:
+        try:
+            r = requests.get(u, timeout=20)
+            if r.status_code != 200 or len(r.text) < 1000:
+                continue
+            txt = r.text
+            # CSV me RELIANCE dhoondo
+            reader = csv.DictReader(io.StringIO(txt))
+            cols = reader.fieldnames or []
+            # Column naam alag ho sakte hai - sab check karo
+            sym_col = None
+            tok_col = None
+            seg_col = None
+            for c in cols:
+                cl = str(c).lower()
+                if "trading" in cl and "symbol" in cl or cl in ["tradingsymbol","symbol","scrip"]:
+                    sym_col = c
+                if "token" in cl or cl in ["instrumenttoken","scripcode","scrip_code"]:
+                    tok_col = c
+                if "exchange" in cl or "segment" in cl:
+                    seg_col = c
+            if not sym_col or not tok_col:
+                # Header alag hai - line se dhoondo
+                for line in txt.splitlines()[:5]:
+                    print(f"SCRIP HEADER: {line[:200]}", flush=True)
+                continue
+            found = 0
+            for row in reader:
+                try:
+                    s = str(row.get(sym_col, "")).strip().upper()
+                    if s in STOCK_25:
+                        tok = str(row.get(tok_col, "")).strip()
+                        segv = str(row.get(seg_col, "nse_cm")).strip().lower() if seg_col else "nse_cm"
+                        if tok:
+                            # Kotak ko nse_cm|TOKEN ya TOKEN dono try karenge
+                            _stock_token_map[s] = tok
+                            found += 1
+                except:
+                    continue
+            print(f"TOKEN MAP OK: {found}/25 from {u} - {_stock_token_map}", flush=True)
+            if found >= 10:
+                return _stock_token_map
+        except Exception as e:
+            print(f"TOKEN LOAD FAIL {u}: {e}", flush=True)
+            continue
+    # Agar scripmaster fail ho gaya - to Neo Search se try karenge - alag se
     try:
-        if _nse_session is None:
-            _nse_session = requests.Session()
-            _nse_session.headers.update({"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36", "Accept": "application/json", "Accept-Language": "en-US,en;q=0.9", "Referer": "https://www.nseindia.com/"})
+        for sym in STOCK_25:
             try:
-                _nse_session.get("https://www.nseindia.com", timeout=10)
+                # NeoAPI me search hai to use karo - nahi hai to skip
+                if hasattr(client, "search"):
+                    res = client.search(sym)
+                    # res me token ho to le lo
+                    print(f"SEARCH {sym}: {str(res)[:200]}", flush=True)
             except:
                 pass
-        return _nse_session
     except:
-        return requests.Session()
+        pass
+    return _stock_token_map
 def _fetch_stocks_25_once():
     try:
-        s = _get_nse_session()
+        if not logged_in:
+            return
+        # Token pehli baar load hoga - uske baad cache se
+        tmap = _load_token_map()
+        if not tmap:
+            quotes_data["STOCKS_DEBUG"] = "TOKEN MAP KHAALI HAI - Scripmaster nahi khula"
+            print("STOCKS FAIL: TOKEN MAP KHAALI", flush=True)
+            return
         stocks = {}
         for sym in STOCK_25:
             try:
-                url = f"https://www.nseindia.com/api/quote-equity?symbol={sym}"
-                r = s.get(url, timeout=8)
-                if r.status_code != 200:
+                tok = tmap.get(sym)
+                if not tok:
                     continue
-                j = r.json()
-                pd = j.get("priceInfo") or {}
-                ltp = float(pd.get("lastPrice") or 0)
-                if not ltp:
+                # 2 format try - nse_cm|TOKEN aur TOKEN
+                q = None
+                data = []
+                for tk in [f"nse_cm|{tok}", str(tok), f"NSECM|{tok}"]:
+                    try:
+                        q = client.quotes(instrument_tokens=[{"instrument_token": tk, "exchange_segment": "nse_cm"}], quote_type="all")
+                        d = q if isinstance(q, list) else (q.get("data", []) if isinstance(q, dict) else [])
+                        if isinstance(d, dict): d = [d]
+                        ok = False
+                        for it in d:
+                            if isinstance(it, dict):
+                                try:
+                                    if float(it.get("ltp") or it.get("last_traded_price") or 0) > 0:
+                                        ok = True
+                                        break
+                                except:
+                                    pass
+                        if ok:
+                            data = d
+                            break
+                    except:
+                        continue
+                if not data:
                     continue
-                prev_close = float(pd.get("previousClose") or _stock_prev_close.get(sym, ltp) or ltp)
-                if prev_close:
-                    _stock_prev_close[sym] = prev_close
-                chg_pct = round((ltp - prev_close) / prev_close * 100, 2) if prev_close else 0
-                op = float(pd.get("open") or ltp)
-                hi = float(pd.get("intraDayHighLow", {}).get("max") or ltp)
-                lo = float(pd.get("intraDayHighLow", {}).get("min") or ltp)
-                vol = 0
-                try:
-                    vol = int(j.get("securityInfo", {}).get("totalTradedVolume") or 0)
-                    if not vol:
-                        vol = int(j.get("marketDeptOrderBook", {}).get("totalTradedVolume") or 0)
-                except:
-                    vol = 0
-                stocks[sym] = {"sym": sym, "price": round(ltp, 2), "cmp": round(ltp, 2), "volume": vol, "prev_close": round(prev_close, 2), "chg_pct": chg_pct, "oi": 0, "oi_chg_pct": 0, "open": round(op, 2), "high": round(hi, 2), "low": round(lo, 2)}
-                quotes_data[f"STOCK_{sym}_PRICE"] = round(ltp, 2)
-                quotes_data[f"STOCK_{sym}_VOLUME"] = vol
-                quotes_data[f"STOCK_{sym}_OI"] = 0
-                quotes_data[f"STOCK_{sym}_CHG_PCT"] = chg_pct
-                quotes_data[f"STOCK_{sym}_PREV_CLOSE"] = round(prev_close, 2)
+                for item in data:
+                    if not isinstance(item, dict): continue
+                    raw = item.get("ltp") or item.get("last_traded_price") or item.get("lastPrice") or item.get("close") or 0
+                    try: ltp = float(raw)
+                    except: ltp = 0
+                    if not ltp: continue
+                    vol = int(get_num(item, ["volume","totalTradedVolume","tradedVolume","vol","totVol","totalVolume"]) or 0)
+                    prev_close = get_num(item, ["prevClose","previousClose","close","prev_close","pClose"]) or _stock_prev_close.get(sym, ltp)
+                    if prev_close: _stock_prev_close[sym] = prev_close
+                    chg_pct = round((ltp - prev_close) / prev_close * 100, 2) if prev_close else 0
+                    op = get_num(item, ["open","openPrice","o"]) or ltp
+                    hi = get_num(item, ["high","highPrice","h"]) or ltp
+                    lo = get_num(item, ["low","lowPrice","l"]) or ltp
+                    stocks[sym] = {"sym": sym, "price": round(ltp, 2), "cmp": round(ltp, 2), "volume": vol, "prev_close": round(prev_close, 2), "chg_pct": chg_pct, "oi": 0, "oi_chg_pct": 0, "open": round(op, 2), "high": round(hi, 2), "low": round(lo, 2)}
+                    quotes_data[f"STOCK_{sym}_PRICE"] = round(ltp, 2)
+                    quotes_data[f"STOCK_{sym}_VOLUME"] = vol
+                    quotes_data[f"STOCK_{sym}_OI"] = 0
+                    quotes_data[f"STOCK_{sym}_CHG_PCT"] = chg_pct
+                    quotes_data[f"STOCK_{sym}_PREV_CLOSE"] = round(prev_close, 2)
+                    break
             except Exception as e:
-                print(f"STOCK NSE FAIL {sym}: {e}", flush=True)
+                print(f"STOCK KOTAK FAIL {sym}: {e}", flush=True)
                 continue
         if stocks:
             quotes_data["STOCKS"] = stocks
             quotes_data["STOCKS_COUNT"] = len(stocks)
             quotes_data["STOCKS_TIME"] = time.strftime("%H:%M:%S")
-            quotes_data["STOCKS_SOURCE"] = "NSE"
-            quotes_data["STOCKS_DEBUG"] = f"NSE OK {len(stocks)}/25"
-            print(f"STOCKS OK NSE: {len(stocks)}/25", flush=True)
+            quotes_data["STOCKS_SOURCE"] = "KOTAK-AUTO-TOKEN"
+            quotes_data["STOCKS_DEBUG"] = f"KOTAK OK {len(stocks)}/25"
+            print(f"STOCKS OK KOTAK: {len(stocks)}/25", flush=True)
         else:
-            quotes_data["STOCKS_DEBUG"] = "NSE se bhi 0 aaya"
-            print(f"STOCKS FAIL NSE: 0/25", flush=True)
+            quotes_data["STOCKS_DEBUG"] = "KOTAK TOKEN se bhi 0 aaya"
+            print(f"STOCKS FAIL KOTAK: 0/25", flush=True)
     except Exception as e:
         print(f"STOCKS LOOP FAIL - NIFTY Safe Hai: {e}", flush=True)
         return
 def stocks_loop():
-    # ALAG THREAD - NIFTY ko kabhi rokega nahi - har 10 sec me
     while True:
         try:
             _fetch_stocks_25_once()
@@ -546,7 +627,7 @@ def status():
     return jsonify({"logged_in": logged_in, "quotes": quotes_data})
 @app.route("/stocks")
 def stocks_only():
-    return jsonify({"STOCKS": quotes_data.get("STOCKS", {}), "STOCKS_COUNT": quotes_data.get("STOCKS_COUNT", 0), "STOCKS_TIME": quotes_data.get("STOCKS_TIME", ""), "STOCKS_DEBUG": quotes_data.get("STOCKS_DEBUG", ""), "STOCKS_SOURCE": quotes_data.get("STOCKS_SOURCE", "NSE"), "time": quotes_data.get("time", "")})
+    return jsonify({"STOCKS": quotes_data.get("STOCKS", {}), "STOCKS_COUNT": quotes_data.get("STOCKS_COUNT", 0), "STOCKS_TIME": quotes_data.get("STOCKS_TIME", ""), "STOCKS_DEBUG": quotes_data.get("STOCKS_DEBUG", ""), "STOCKS_SOURCE": quotes_data.get("STOCKS_SOURCE", "KOTAK-AUTO-TOKEN"), "time": quotes_data.get("time", "")})
 if __name__ == "__main__":
     threading.Thread(target=fetch_loop, daemon=True).start()
     threading.Thread(target=stocks_loop, daemon=True).start()
