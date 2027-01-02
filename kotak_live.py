@@ -41,7 +41,6 @@ quotes_data = {
 }
 STOCK_25 = ["RELIANCE","HDFCBANK","ICICIBANK","SBIN","INFY","TCS","TATAMOTORS","TITAN","TATASTEEL","JSWSTEEL","ADANIENT","ADANIPORTS","BAJFINANCE","LT","NTPC","POWERGRID","ONGC","TATAPOWER","BHEL","SUZLON","YESBANK","IDEA","RVNL","BEL","IRFC"]
 _stock_prev_close = {}
-_stock_prev_oi = {}
 price_history = {"NIFTY": [], "BANKNIFTY": [], "SENSEX": []}
 _prev_day_file = "prev_day.json"
 _prev_day = {"NIFTY": {"hi": 0, "lo": 0, "close": 0}, "BANKNIFTY": {"hi": 0, "lo": 0, "close": 0}, "SENSEX": {"hi": 0, "lo": 0, "close": 0}}
@@ -288,7 +287,7 @@ def _get_nse_session():
         return _nse_session
     except:
         return requests.Session()
-def _fetch_stocks_25():
+def _fetch_stocks_25_once():
     try:
         s = _get_nse_session()
         stocks = {}
@@ -334,11 +333,19 @@ def _fetch_stocks_25():
             quotes_data["STOCKS_DEBUG"] = f"NSE OK {len(stocks)}/25"
             print(f"STOCKS OK NSE: {len(stocks)}/25", flush=True)
         else:
-            quotes_data["STOCKS_DEBUG"] = "NSE se bhi 0 aaya - NSE block kar raha hai"
+            quotes_data["STOCKS_DEBUG"] = "NSE se bhi 0 aaya"
             print(f"STOCKS FAIL NSE: 0/25", flush=True)
     except Exception as e:
         print(f"STOCKS LOOP FAIL - NIFTY Safe Hai: {e}", flush=True)
         return
+def stocks_loop():
+    # ALAG THREAD - NIFTY ko kabhi rokega nahi - har 10 sec me
+    while True:
+        try:
+            _fetch_stocks_25_once()
+        except Exception as e:
+            print(f"STOCKS THREAD FAIL: {e}", flush=True)
+        time.sleep(10)
 def fetch_fut_volume():
     fut_candidates = {
         "NIFTY": ["NIFTY31DEC26FUT","NIFTY28JAN27FUT","NIFTY26DECFUT"],
@@ -515,11 +522,6 @@ def fetch_loop():
                 fetch_fut_volume()
                 if oi_counter % 3 == 0:
                     fetch_oi_all()
-                try:
-                    if oi_counter % 2 == 0:
-                        _fetch_stocks_25()
-                except Exception as e:
-                    print(f"STOCKS CALL FAIL - NIFTY Safe: {e}", flush=True)
                 for sym in ["NIFTY","BANKNIFTY"]:
                     t = calc_trend_15m(sym)
                     quotes_data[f"{sym}_TREND_15M"] = t
@@ -528,11 +530,11 @@ def fetch_loop():
                 if hist_n:
                     quotes_data["PRICE_15M_AGO"] = hist_n[0][1]
                 quotes_data["time"] = time.strftime("%H:%M:%S")
-                print(f"LOOP OK: NIFTY={quotes_data['NIFTY']} VIX={quotes_data['VIX']} VOL={quotes_data['VOLUME']} STOCKS={quotes_data.get('STOCKS_COUNT',0)} GAP={quotes_data['NIFTY_GAP_PCT']}% TREND={quotes_data['TREND_15M']} PDH={quotes_data.get('NIFTY_PDH')} PDL={quotes_data.get('NIFTY_PDL')} PREV={quotes_data.get('NIFTY_PREV_CLOSE')}", flush=True)
+                print(f"LOOP OK 3SEC: NIFTY={quotes_data['NIFTY']} VIX={quotes_data['VIX']} VOL={quotes_data['VOLUME']} STOCKS={quotes_data.get('STOCKS_COUNT',0)} GAP={quotes_data['NIFTY_GAP_PCT']}% TREND={quotes_data['TREND_15M']} PDH={quotes_data.get('NIFTY_PDH')} PDL={quotes_data.get('NIFTY_PDL')} PREV={quotes_data.get('NIFTY_PREV_CLOSE')}", flush=True)
         except Exception as e:
             print("LOOP ERROR:", e, flush=True)
             login()
-        time.sleep(5)
+        time.sleep(3)
 @app.route("/")
 def home():
     return jsonify(quotes_data)
@@ -547,6 +549,7 @@ def stocks_only():
     return jsonify({"STOCKS": quotes_data.get("STOCKS", {}), "STOCKS_COUNT": quotes_data.get("STOCKS_COUNT", 0), "STOCKS_TIME": quotes_data.get("STOCKS_TIME", ""), "STOCKS_DEBUG": quotes_data.get("STOCKS_DEBUG", ""), "STOCKS_SOURCE": quotes_data.get("STOCKS_SOURCE", "NSE"), "time": quotes_data.get("time", "")})
 if __name__ == "__main__":
     threading.Thread(target=fetch_loop, daemon=True).start()
+    threading.Thread(target=stocks_loop, daemon=True).start()
     threading.Thread(target=fii_loop, daemon=True).start()
     port = int(os.environ.get("PORT", 10000))
     app.run(host="0.0.0.0", port=port)
