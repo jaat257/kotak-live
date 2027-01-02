@@ -37,12 +37,11 @@ quotes_data = {
     "ADVANCES": 0, "DECLINES": 0,
     "TREND_15M": "WAIT", "NIFTY_TREND_15M": "WAIT", "BANKNIFTY_TREND_15M": "WAIT",
     "PRICE_15M_AGO": 0,
-    # ===== NEW - 25 STOCK - alag se - purana kuch nahi todega =====
     "STOCKS": {},
     "STOCKS_TIME": "",
     "STOCKS_COUNT": 0,
+    "STOCKS_DEBUG": "",
 }
-# ===== NEW - BEST 25 STOCK - Roz Momentum wale - High Beta + High Volume =====
 STOCK_25 = [
     ("RELIANCE","nse_cm","RELIANCE"),
     ("HDFCBANK","nse_cm","HDFCBANK"),
@@ -304,18 +303,44 @@ def fetch_oi_one(symbol):
 def fetch_oi_all():
     for sym in ["NIFTY","BANKNIFTY","SENSEX"]:
         fetch_oi_one(sym)
-# ===== NEW - 25 STOCK FETCH - alag Function - NIFTY Loop ko nahi rokega =====
+# ===== 25 STOCK FETCH - FIXED - 3 FORMAT TRY KAREGA =====
 def _fetch_stocks_25():
     try:
         if not logged_in:
             return
         stocks = {}
-        # Ek-ek karke - ek fail hoga to dusra chalega
+        debug_msg = ""
         for sym, seg, name in STOCK_25:
             try:
-                q = client.quotes(instrument_tokens=[{"instrument_token": name, "exchange_segment": seg}], quote_type="all")
-                data = q if isinstance(q, list) else (q.get("data", []) if isinstance(q, dict) else [])
-                if isinstance(data, dict): data = [data]
+                q = None
+                data = []
+                # 3 Format try - jo chalega wahi lega
+                token_try = [f"{seg}|{name}", name, f"NSECM|{name}", f"nse_cm|{name}"]
+                for tk in token_try:
+                    try:
+                        q = client.quotes(instrument_tokens=[{"instrument_token": tk, "exchange_segment": seg}], quote_type="all")
+                        d = q if isinstance(q, list) else (q.get("data", []) if isinstance(q, dict) else [])
+                        if isinstance(d, dict): d = [d]
+                        # Agar data me ltp hai to ye format sahi hai
+                        found_ltp = False
+                        for it in d:
+                            if isinstance(it, dict):
+                                raw2 = it.get("ltp") or it.get("last_traded_price") or it.get("lastPrice") or 0
+                                try:
+                                    if float(raw2 or 0) > 0:
+                                        found_ltp = True
+                                        break
+                                except:
+                                    pass
+                        if found_ltp:
+                            data = d
+                            debug_msg = f"TOKEN OK {sym} = {tk}"
+                            break
+                    except Exception as e2:
+                        continue
+                if not data:
+                    print(f"STOCK FAIL {sym}: sab token fail", flush=True)
+                    continue
                 for item in data:
                     if not isinstance(item, dict): continue
                     raw = item.get("ltp") or item.get("last_traded_price") or item.get("lastPrice") or item.get("close") or 0
@@ -329,7 +354,6 @@ def _fetch_stocks_25():
                         _stock_prev_close[sym] = prev_close
                     chg_pct = round((ltp - prev_close) / prev_close * 100, 2) if prev_close else 0
                     oi = get_oi_from_item(item)
-                    # Stock me OI nahi mile to 0 rahega - Price / Volume se hi kaam chalega
                     prev_oi = _stock_prev_oi.get(sym, 0)
                     oi_chg = round((oi - prev_oi) / prev_oi * 100, 2) if prev_oi and oi and prev_oi > 0 else 0
                     if oi:
@@ -337,14 +361,7 @@ def _fetch_stocks_25():
                     op = get_num(item, ["open","openPrice","o"]) or 0
                     hi = get_num(item, ["high","highPrice","h"]) or ltp
                     lo = get_num(item, ["low","lowPrice","l"]) or ltp
-                    stocks[sym] = {
-                        "sym": sym, "price": round(ltp, 2), "cmp": round(ltp, 2),
-                        "volume": vol, "prev_close": round(prev_close, 2),
-                        "chg_pct": chg_pct, "oi": int(oi), "oi_chg_pct": oi_chg,
-                        "open": round(op, 2) if op else round(ltp, 2),
-                        "high": round(hi, 2), "low": round(lo, 2),
-                    }
-                    # Flat bhi daal do - 145 File dono se padh legi
+                    stocks[sym] = {"sym": sym, "price": round(ltp, 2), "cmp": round(ltp, 2), "volume": vol, "prev_close": round(prev_close, 2), "chg_pct": chg_pct, "oi": int(oi), "oi_chg_pct": oi_chg, "open": round(op, 2) if op else round(ltp, 2), "high": round(hi, 2), "low": round(lo, 2)}
                     quotes_data[f"STOCK_{sym}_PRICE"] = round(ltp, 2)
                     quotes_data[f"STOCK_{sym}_VOLUME"] = vol
                     quotes_data[f"STOCK_{sym}_OI"] = int(oi)
@@ -352,17 +369,19 @@ def _fetch_stocks_25():
                     quotes_data[f"STOCK_{sym}_PREV_CLOSE"] = round(prev_close, 2)
                     break
             except Exception as e:
-                # Ek Stock fail - dusre ko rokega nahi - NIFTY ko bhi nahi
                 print(f"STOCK FAIL {sym}: {e}", flush=True)
                 continue
         if stocks:
             quotes_data["STOCKS"] = stocks
             quotes_data["STOCKS_COUNT"] = len(stocks)
             quotes_data["STOCKS_TIME"] = time.strftime("%H:%M:%S")
-            print(f"STOCKS OK: {len(stocks)}/25 - {','.join([k+':'+str(v['price']) for k,v in list(stocks.items())[:5]])}...", flush=True)
+            quotes_data["STOCKS_DEBUG"] = debug_msg
+            print(f"STOCKS OK: {len(stocks)}/25 - {debug_msg}", flush=True)
+        else:
+            quotes_data["STOCKS_DEBUG"] = "SAB TOKEN FAIL - Kotak ko stock naam samajh nahi aa raha"
+            print(f"STOCKS FAIL: 0/25 - SAB TOKEN FAIL", flush=True)
     except Exception as e:
         print(f"STOCKS LOOP FAIL - NIFTY Safe Hai: {e}", flush=True)
-        # Yahan return - NIFTY Loop rukega nahi
         return
 def fetch_fut_volume():
     fut_candidates = {
@@ -540,7 +559,6 @@ def fetch_loop():
                 fetch_fut_volume()
                 if oi_counter % 3 == 0:
                     fetch_oi_all()
-                # ===== NEW - 25 STOCK - har 2nd Loop me - NIFTY ko Slow nahi karega =====
                 try:
                     if oi_counter % 2 == 0:
                         _fetch_stocks_25()
@@ -570,8 +588,7 @@ def status():
     return jsonify({"logged_in": logged_in, "quotes": quotes_data})
 @app.route("/stocks")
 def stocks_only():
-    # 145 File isi ko bhi padh sakti hai - sirf 25 Stock
-    return jsonify({"STOCKS": quotes_data.get("STOCKS", {}), "STOCKS_COUNT": quotes_data.get("STOCKS_COUNT", 0), "STOCKS_TIME": quotes_data.get("STOCKS_TIME", ""), "time": quotes_data.get("time", "")})
+    return jsonify({"STOCKS": quotes_data.get("STOCKS", {}), "STOCKS_COUNT": quotes_data.get("STOCKS_COUNT", 0), "STOCKS_TIME": quotes_data.get("STOCKS_TIME", ""), "STOCKS_DEBUG": quotes_data.get("STOCKS_DEBUG", ""), "time": quotes_data.get("time", "")})
 if __name__ == "__main__":
     threading.Thread(target=fetch_loop, daemon=True).start()
     threading.Thread(target=fii_loop, daemon=True).start()
