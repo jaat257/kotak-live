@@ -37,38 +37,9 @@ quotes_data = {
     "ADVANCES": 0, "DECLINES": 0,
     "TREND_15M": "WAIT", "NIFTY_TREND_15M": "WAIT", "BANKNIFTY_TREND_15M": "WAIT",
     "PRICE_15M_AGO": 0,
-    "STOCKS": {},
-    "STOCKS_TIME": "",
-    "STOCKS_COUNT": 0,
-    "STOCKS_DEBUG": "",
+    "STOCKS": {}, "STOCKS_TIME": "", "STOCKS_COUNT": 0, "STOCKS_DEBUG": "", "STOCKS_SOURCE": "NSE",
 }
-STOCK_25 = [
-    ("RELIANCE","nse_cm","RELIANCE"),
-    ("HDFCBANK","nse_cm","HDFCBANK"),
-    ("ICICIBANK","nse_cm","ICICIBANK"),
-    ("SBIN","nse_cm","SBIN"),
-    ("INFY","nse_cm","INFY"),
-    ("TCS","nse_cm","TCS"),
-    ("TATAMOTORS","nse_cm","TATAMOTORS"),
-    ("TITAN","nse_cm","TITAN"),
-    ("TATASTEEL","nse_cm","TATASTEEL"),
-    ("JSWSTEEL","nse_cm","JSWSTEEL"),
-    ("ADANIENT","nse_cm","ADANIENT"),
-    ("ADANIPORTS","nse_cm","ADANIPORTS"),
-    ("BAJFINANCE","nse_cm","BAJFINANCE"),
-    ("LT","nse_cm","LT"),
-    ("NTPC","nse_cm","NTPC"),
-    ("POWERGRID","nse_cm","POWERGRID"),
-    ("ONGC","nse_cm","ONGC"),
-    ("TATAPOWER","nse_cm","TATAPOWER"),
-    ("BHEL","nse_cm","BHEL"),
-    ("SUZLON","nse_cm","SUZLON"),
-    ("YESBANK","nse_cm","YESBANK"),
-    ("IDEA","nse_cm","IDEA"),
-    ("RVNL","nse_cm","RVNL"),
-    ("BEL","nse_cm","BEL"),
-    ("IRFC","nse_cm","IRFC"),
-]
+STOCK_25 = ["RELIANCE","HDFCBANK","ICICIBANK","SBIN","INFY","TCS","TATAMOTORS","TITAN","TATASTEEL","JSWSTEEL","ADANIENT","ADANIPORTS","BAJFINANCE","LT","NTPC","POWERGRID","ONGC","TATAPOWER","BHEL","SUZLON","YESBANK","IDEA","RVNL","BEL","IRFC"]
 _stock_prev_close = {}
 _stock_prev_oi = {}
 price_history = {"NIFTY": [], "BANKNIFTY": [], "SENSEX": []}
@@ -303,83 +274,68 @@ def fetch_oi_one(symbol):
 def fetch_oi_all():
     for sym in ["NIFTY","BANKNIFTY","SENSEX"]:
         fetch_oi_one(sym)
-# ===== 25 STOCK FETCH - FIXED - 3 FORMAT TRY KAREGA =====
+_nse_session = None
+def _get_nse_session():
+    global _nse_session
+    try:
+        if _nse_session is None:
+            _nse_session = requests.Session()
+            _nse_session.headers.update({"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36", "Accept": "application/json", "Accept-Language": "en-US,en;q=0.9", "Referer": "https://www.nseindia.com/"})
+            try:
+                _nse_session.get("https://www.nseindia.com", timeout=10)
+            except:
+                pass
+        return _nse_session
+    except:
+        return requests.Session()
 def _fetch_stocks_25():
     try:
-        if not logged_in:
-            return
+        s = _get_nse_session()
         stocks = {}
-        debug_msg = ""
-        for sym, seg, name in STOCK_25:
+        for sym in STOCK_25:
             try:
-                q = None
-                data = []
-                # 3 Format try - jo chalega wahi lega
-                token_try = [f"{seg}|{name}", name, f"NSECM|{name}", f"nse_cm|{name}"]
-                for tk in token_try:
-                    try:
-                        q = client.quotes(instrument_tokens=[{"instrument_token": tk, "exchange_segment": seg}], quote_type="all")
-                        d = q if isinstance(q, list) else (q.get("data", []) if isinstance(q, dict) else [])
-                        if isinstance(d, dict): d = [d]
-                        # Agar data me ltp hai to ye format sahi hai
-                        found_ltp = False
-                        for it in d:
-                            if isinstance(it, dict):
-                                raw2 = it.get("ltp") or it.get("last_traded_price") or it.get("lastPrice") or 0
-                                try:
-                                    if float(raw2 or 0) > 0:
-                                        found_ltp = True
-                                        break
-                                except:
-                                    pass
-                        if found_ltp:
-                            data = d
-                            debug_msg = f"TOKEN OK {sym} = {tk}"
-                            break
-                    except Exception as e2:
-                        continue
-                if not data:
-                    print(f"STOCK FAIL {sym}: sab token fail", flush=True)
+                url = f"https://www.nseindia.com/api/quote-equity?symbol={sym}"
+                r = s.get(url, timeout=8)
+                if r.status_code != 200:
                     continue
-                for item in data:
-                    if not isinstance(item, dict): continue
-                    raw = item.get("ltp") or item.get("last_traded_price") or item.get("lastPrice") or item.get("close") or 0
-                    try: ltp = float(raw)
-                    except: ltp = 0
-                    if not ltp:
-                        continue
-                    vol = int(get_num(item, ["volume","totalTradedVolume","tradedVolume","vol","totVol","totalVolume"]) or 0)
-                    prev_close = get_num(item, ["prevClose","previousClose","close","prev_close","pClose"]) or _stock_prev_close.get(sym, ltp)
-                    if prev_close and prev_close != ltp:
-                        _stock_prev_close[sym] = prev_close
-                    chg_pct = round((ltp - prev_close) / prev_close * 100, 2) if prev_close else 0
-                    oi = get_oi_from_item(item)
-                    prev_oi = _stock_prev_oi.get(sym, 0)
-                    oi_chg = round((oi - prev_oi) / prev_oi * 100, 2) if prev_oi and oi and prev_oi > 0 else 0
-                    if oi:
-                        _stock_prev_oi[sym] = oi
-                    op = get_num(item, ["open","openPrice","o"]) or 0
-                    hi = get_num(item, ["high","highPrice","h"]) or ltp
-                    lo = get_num(item, ["low","lowPrice","l"]) or ltp
-                    stocks[sym] = {"sym": sym, "price": round(ltp, 2), "cmp": round(ltp, 2), "volume": vol, "prev_close": round(prev_close, 2), "chg_pct": chg_pct, "oi": int(oi), "oi_chg_pct": oi_chg, "open": round(op, 2) if op else round(ltp, 2), "high": round(hi, 2), "low": round(lo, 2)}
-                    quotes_data[f"STOCK_{sym}_PRICE"] = round(ltp, 2)
-                    quotes_data[f"STOCK_{sym}_VOLUME"] = vol
-                    quotes_data[f"STOCK_{sym}_OI"] = int(oi)
-                    quotes_data[f"STOCK_{sym}_CHG_PCT"] = chg_pct
-                    quotes_data[f"STOCK_{sym}_PREV_CLOSE"] = round(prev_close, 2)
-                    break
+                j = r.json()
+                pd = j.get("priceInfo") or {}
+                ltp = float(pd.get("lastPrice") or 0)
+                if not ltp:
+                    continue
+                prev_close = float(pd.get("previousClose") or _stock_prev_close.get(sym, ltp) or ltp)
+                if prev_close:
+                    _stock_prev_close[sym] = prev_close
+                chg_pct = round((ltp - prev_close) / prev_close * 100, 2) if prev_close else 0
+                op = float(pd.get("open") or ltp)
+                hi = float(pd.get("intraDayHighLow", {}).get("max") or ltp)
+                lo = float(pd.get("intraDayHighLow", {}).get("min") or ltp)
+                vol = 0
+                try:
+                    vol = int(j.get("securityInfo", {}).get("totalTradedVolume") or 0)
+                    if not vol:
+                        vol = int(j.get("marketDeptOrderBook", {}).get("totalTradedVolume") or 0)
+                except:
+                    vol = 0
+                stocks[sym] = {"sym": sym, "price": round(ltp, 2), "cmp": round(ltp, 2), "volume": vol, "prev_close": round(prev_close, 2), "chg_pct": chg_pct, "oi": 0, "oi_chg_pct": 0, "open": round(op, 2), "high": round(hi, 2), "low": round(lo, 2)}
+                quotes_data[f"STOCK_{sym}_PRICE"] = round(ltp, 2)
+                quotes_data[f"STOCK_{sym}_VOLUME"] = vol
+                quotes_data[f"STOCK_{sym}_OI"] = 0
+                quotes_data[f"STOCK_{sym}_CHG_PCT"] = chg_pct
+                quotes_data[f"STOCK_{sym}_PREV_CLOSE"] = round(prev_close, 2)
             except Exception as e:
-                print(f"STOCK FAIL {sym}: {e}", flush=True)
+                print(f"STOCK NSE FAIL {sym}: {e}", flush=True)
                 continue
         if stocks:
             quotes_data["STOCKS"] = stocks
             quotes_data["STOCKS_COUNT"] = len(stocks)
             quotes_data["STOCKS_TIME"] = time.strftime("%H:%M:%S")
-            quotes_data["STOCKS_DEBUG"] = debug_msg
-            print(f"STOCKS OK: {len(stocks)}/25 - {debug_msg}", flush=True)
+            quotes_data["STOCKS_SOURCE"] = "NSE"
+            quotes_data["STOCKS_DEBUG"] = f"NSE OK {len(stocks)}/25"
+            print(f"STOCKS OK NSE: {len(stocks)}/25", flush=True)
         else:
-            quotes_data["STOCKS_DEBUG"] = "SAB TOKEN FAIL - Kotak ko stock naam samajh nahi aa raha"
-            print(f"STOCKS FAIL: 0/25 - SAB TOKEN FAIL", flush=True)
+            quotes_data["STOCKS_DEBUG"] = "NSE se bhi 0 aaya - NSE block kar raha hai"
+            print(f"STOCKS FAIL NSE: 0/25", flush=True)
     except Exception as e:
         print(f"STOCKS LOOP FAIL - NIFTY Safe Hai: {e}", flush=True)
         return
@@ -588,7 +544,7 @@ def status():
     return jsonify({"logged_in": logged_in, "quotes": quotes_data})
 @app.route("/stocks")
 def stocks_only():
-    return jsonify({"STOCKS": quotes_data.get("STOCKS", {}), "STOCKS_COUNT": quotes_data.get("STOCKS_COUNT", 0), "STOCKS_TIME": quotes_data.get("STOCKS_TIME", ""), "STOCKS_DEBUG": quotes_data.get("STOCKS_DEBUG", ""), "time": quotes_data.get("time", "")})
+    return jsonify({"STOCKS": quotes_data.get("STOCKS", {}), "STOCKS_COUNT": quotes_data.get("STOCKS_COUNT", 0), "STOCKS_TIME": quotes_data.get("STOCKS_TIME", ""), "STOCKS_DEBUG": quotes_data.get("STOCKS_DEBUG", ""), "STOCKS_SOURCE": quotes_data.get("STOCKS_SOURCE", "NSE"), "time": quotes_data.get("time", "")})
 if __name__ == "__main__":
     threading.Thread(target=fetch_loop, daemon=True).start()
     threading.Thread(target=fii_loop, daemon=True).start()
