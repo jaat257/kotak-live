@@ -1,4 +1,4 @@
-import os, re, time, threading, pyotp, requests, json, csv, io
+import os, re, time, threading, pyotp, requests, json
 from flask import Flask, jsonify
 from neo_api_client import NeoAPI
 app = Flask(__name__)
@@ -37,11 +37,19 @@ quotes_data = {
     "ADVANCES": 0, "DECLINES": 0,
     "TREND_15M": "WAIT", "NIFTY_TREND_15M": "WAIT", "BANKNIFTY_TREND_15M": "WAIT",
     "PRICE_15M_AGO": 0,
-    "STOCKS": {}, "STOCKS_TIME": "", "STOCKS_COUNT": 0, "STOCKS_DEBUG": "", "STOCKS_SOURCE": "KOTAK-AUTO-TOKEN",
+    "STOCKS": {}, "STOCKS_TIME": "", "STOCKS_COUNT": 0, "STOCKS_DEBUG": "", "STOCKS_SOURCE": "KOTAK-FIXED-TOKEN",
 }
 STOCK_25 = ["RELIANCE","HDFCBANK","ICICIBANK","SBIN","INFY","TCS","TATAMOTORS","TITAN","TATASTEEL","JSWSTEEL","ADANIENT","ADANIPORTS","BAJFINANCE","LT","NTPC","POWERGRID","ONGC","TATAPOWER","BHEL","SUZLON","YESBANK","IDEA","RVNL","BEL","IRFC"]
+# ===== FIXED TOKEN - NSE ke fix number - Scripmaster download ki zaroorat nahi =====
+STOCK_TOKEN = {
+    "RELIANCE": "2885", "HDFCBANK": "1333", "ICICIBANK": "4963", "SBIN": "3045",
+    "INFY": "1594", "TCS": "11536", "TATAMOTORS": "884", "TITAN": "3506",
+    "TATASTEEL": "3499", "JSWSTEEL": "11723", "ADANIENT": "6401", "ADANIPORTS": "15083",
+    "BAJFINANCE": "16669", "LT": "11483", "NTPC": "11630", "POWERGRID": "14977",
+    "ONGC": "2475", "TATAPOWER": "3426", "BHEL": "1394", "SUZLON": "3043",
+    "YESBANK": "305", "IDEA": "14366", "RVNL": "16428", "BEL": "14838", "IRFC": "17380",
+}
 _stock_prev_close = {}
-_stock_token_map = {}
 price_history = {"NIFTY": [], "BANKNIFTY": [], "SENSEX": []}
 _prev_day_file = "prev_day.json"
 _prev_day = {"NIFTY": {"hi": 0, "lo": 0, "close": 0}, "BANKNIFTY": {"hi": 0, "lo": 0, "close": 0}, "SENSEX": {"hi": 0, "lo": 0, "close": 0}}
@@ -274,96 +282,19 @@ def fetch_oi_one(symbol):
 def fetch_oi_all():
     for sym in ["NIFTY","BANKNIFTY","SENSEX"]:
         fetch_oi_one(sym)
-# ===== 25 STOCK - AUTO TOKEN - ALAG THREAD - NIFTY KO NAHI CHHEDEGA =====
-def _load_token_map():
-    # Ek baar hi load hoga - Scripmaster se - NIFTY ko slow nahi karega
-    global _stock_token_map
-    if _stock_token_map:
-        return _stock_token_map
-    urls = [
-        "https://e21.kotaksecurities.com/scripmaster/scripmaster.csv",
-        "https://lapi.kotaksecurities.com/scripmaster/scripmaster.csv",
-        "https://gw-napi.kotaksecurities.com/scripmaster/scripmaster.csv",
-    ]
-    for u in urls:
-        try:
-            r = requests.get(u, timeout=20)
-            if r.status_code != 200 or len(r.text) < 1000:
-                continue
-            txt = r.text
-            # CSV me RELIANCE dhoondo
-            reader = csv.DictReader(io.StringIO(txt))
-            cols = reader.fieldnames or []
-            # Column naam alag ho sakte hai - sab check karo
-            sym_col = None
-            tok_col = None
-            seg_col = None
-            for c in cols:
-                cl = str(c).lower()
-                if "trading" in cl and "symbol" in cl or cl in ["tradingsymbol","symbol","scrip"]:
-                    sym_col = c
-                if "token" in cl or cl in ["instrumenttoken","scripcode","scrip_code"]:
-                    tok_col = c
-                if "exchange" in cl or "segment" in cl:
-                    seg_col = c
-            if not sym_col or not tok_col:
-                # Header alag hai - line se dhoondo
-                for line in txt.splitlines()[:5]:
-                    print(f"SCRIP HEADER: {line[:200]}", flush=True)
-                continue
-            found = 0
-            for row in reader:
-                try:
-                    s = str(row.get(sym_col, "")).strip().upper()
-                    if s in STOCK_25:
-                        tok = str(row.get(tok_col, "")).strip()
-                        segv = str(row.get(seg_col, "nse_cm")).strip().lower() if seg_col else "nse_cm"
-                        if tok:
-                            # Kotak ko nse_cm|TOKEN ya TOKEN dono try karenge
-                            _stock_token_map[s] = tok
-                            found += 1
-                except:
-                    continue
-            print(f"TOKEN MAP OK: {found}/25 from {u} - {_stock_token_map}", flush=True)
-            if found >= 10:
-                return _stock_token_map
-        except Exception as e:
-            print(f"TOKEN LOAD FAIL {u}: {e}", flush=True)
-            continue
-    # Agar scripmaster fail ho gaya - to Neo Search se try karenge - alag se
-    try:
-        for sym in STOCK_25:
-            try:
-                # NeoAPI me search hai to use karo - nahi hai to skip
-                if hasattr(client, "search"):
-                    res = client.search(sym)
-                    # res me token ho to le lo
-                    print(f"SEARCH {sym}: {str(res)[:200]}", flush=True)
-            except:
-                pass
-    except:
-        pass
-    return _stock_token_map
 def _fetch_stocks_25_once():
     try:
         if not logged_in:
             return
-        # Token pehli baar load hoga - uske baad cache se
-        tmap = _load_token_map()
-        if not tmap:
-            quotes_data["STOCKS_DEBUG"] = "TOKEN MAP KHAALI HAI - Scripmaster nahi khula"
-            print("STOCKS FAIL: TOKEN MAP KHAALI", flush=True)
-            return
         stocks = {}
         for sym in STOCK_25:
             try:
-                tok = tmap.get(sym)
+                tok = STOCK_TOKEN.get(sym)
                 if not tok:
                     continue
-                # 2 format try - nse_cm|TOKEN aur TOKEN
                 q = None
                 data = []
-                for tk in [f"nse_cm|{tok}", str(tok), f"NSECM|{tok}"]:
+                for tk in [f"nse_cm|{tok}", str(tok), f"nse_cm|{sym}", sym]:
                     try:
                         q = client.quotes(instrument_tokens=[{"instrument_token": tk, "exchange_segment": "nse_cm"}], quote_type="all")
                         d = q if isinstance(q, list) else (q.get("data", []) if isinstance(q, dict) else [])
@@ -411,7 +342,7 @@ def _fetch_stocks_25_once():
             quotes_data["STOCKS"] = stocks
             quotes_data["STOCKS_COUNT"] = len(stocks)
             quotes_data["STOCKS_TIME"] = time.strftime("%H:%M:%S")
-            quotes_data["STOCKS_SOURCE"] = "KOTAK-AUTO-TOKEN"
+            quotes_data["STOCKS_SOURCE"] = "KOTAK-FIXED-TOKEN"
             quotes_data["STOCKS_DEBUG"] = f"KOTAK OK {len(stocks)}/25"
             print(f"STOCKS OK KOTAK: {len(stocks)}/25", flush=True)
         else:
@@ -428,33 +359,9 @@ def stocks_loop():
             print(f"STOCKS THREAD FAIL: {e}", flush=True)
         time.sleep(10)
 def fetch_fut_volume():
-    fut_candidates = {
-        "NIFTY": ["NIFTY31DEC26FUT","NIFTY28JAN27FUT","NIFTY26DECFUT"],
-        "BANKNIFTY": ["BANKNIFTY31DEC26FUT","BANKNIFTY28JAN27FUT","BANKNIFTY26DECFUT"],
-        "SENSEX": ["SENSEX31DEC26FUT","SENSEX28JAN27FUT"],
-    }
-    for key, segment, _ in FUT_SYMBOLS:
-        found = False
-        for name in fut_candidates.get(key, []):
-            try:
-                q = client.quotes(instrument_tokens=[{"instrument_token": name, "exchange_segment": segment}], quote_type="all")
-                data = q if isinstance(q, list) else (q.get("data", []) if isinstance(q, dict) else [])
-                if isinstance(data, dict): data = [data]
-                for item in data:
-                    if not isinstance(item, dict): continue
-                    vol = get_num(item, ["volume","totalTradedVolume","tradedVolume","vol","totVol","totalVolume"])
-                    if vol and vol > 0:
-                        quotes_data[f"{key}_VOLUME"] = int(vol)
-                        quotes_data[f"{key}_FUT_VOLUME"] = int(vol)
-                        if key == "NIFTY":
-                            quotes_data["VOLUME"] = int(vol)
-                        print(f"FUT VOL OK {key}: {int(vol)} from {name}", flush=True)
-                        found = True
-                        break
-                if found: break
-            except:
-                continue
-        if not found:
+    # FUT VOL BAND - sirf Option Chain se Volume lega - laal galti band
+    try:
+        for key in ["NIFTY","BANKNIFTY","SENSEX"]:
             try:
                 seg2 = "bse_fo" if key == "SENSEX" else "nse_fo"
                 chain = client.option_chain(seg2, key)
@@ -477,12 +384,10 @@ def fetch_fut_volume():
                         quotes_data[f"{key}_FUT_VOLUME"] = int(total_vol)
                         if key == "NIFTY":
                             quotes_data["VOLUME"] = int(total_vol)
-                        print(f"OPT VOL OK {key}: {int(total_vol)} from Option Chain", flush=True)
-                        found = True
-            except Exception as e:
-                print(f"OPT VOL FAIL {key}: {e}", flush=True)
-        if not found:
-            print(f"FUT VOL NOT FOUND {key} - Future + Option dono Fail", flush=True)
+            except:
+                continue
+    except:
+        pass
 def fetch_vix():
     for key, segment, name in VIX_SYMBOLS:
         try:
@@ -627,7 +532,7 @@ def status():
     return jsonify({"logged_in": logged_in, "quotes": quotes_data})
 @app.route("/stocks")
 def stocks_only():
-    return jsonify({"STOCKS": quotes_data.get("STOCKS", {}), "STOCKS_COUNT": quotes_data.get("STOCKS_COUNT", 0), "STOCKS_TIME": quotes_data.get("STOCKS_TIME", ""), "STOCKS_DEBUG": quotes_data.get("STOCKS_DEBUG", ""), "STOCKS_SOURCE": quotes_data.get("STOCKS_SOURCE", "KOTAK-AUTO-TOKEN"), "time": quotes_data.get("time", "")})
+    return jsonify({"STOCKS": quotes_data.get("STOCKS", {}), "STOCKS_COUNT": quotes_data.get("STOCKS_COUNT", 0), "STOCKS_TIME": quotes_data.get("STOCKS_TIME", ""), "STOCKS_DEBUG": quotes_data.get("STOCKS_DEBUG", ""), "STOCKS_SOURCE": quotes_data.get("STOCKS_SOURCE", "KOTAK-FIXED-TOKEN"), "time": quotes_data.get("time", "")})
 if __name__ == "__main__":
     threading.Thread(target=fetch_loop, daemon=True).start()
     threading.Thread(target=stocks_loop, daemon=True).start()
